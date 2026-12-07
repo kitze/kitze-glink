@@ -14,7 +14,12 @@ export {
   type GlinkEmbedUrlQuery,
 } from "./core/client.js";
 
-export { buildGlinkEmbedUrl, extractOrigin } from "./core/embed.js";
+export {
+  buildGlinkEmbedUrl,
+  extractOrigin,
+  isAllowedRemoteUrl,
+  isSafeMediaOrLinkUrl,
+} from "./core/embed.js";
 
 export {
   GlinkStore,

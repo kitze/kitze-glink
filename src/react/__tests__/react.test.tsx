@@ -441,6 +441,9 @@ describe("<GlinkReportDialog /> — Spotlight report, paste upload & inline 6-di
     fireEvent.change(screen.getByPlaceholderText("Summary"), {
       target: { value: "OTP bug" },
     });
+    fireEvent.change(screen.getByPlaceholderText(/Details/i), {
+      target: { value: "Repro steps for OTP bug" },
+    });
     expect(screen.getByRole("button", { name: /^Submit$/i })).toBeDisabled();
 
     // Send 6-digit code
@@ -460,6 +463,123 @@ describe("<GlinkReportDialog /> — Spotlight report, paste upload & inline 6-di
       expect(submittedPayloads).toHaveLength(1);
     });
     expect(submittedPayloads[0]?.emailProof).toBe("hmac_proof_xyz");
+  });
+
+  it("gates clipboard paste uploads when needsVerification is true, validates non-empty details, and resets uploads/OTP state on close", async () => {
+    let uploadCalls = 0;
+    let verified = false;
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(
+          makeBaseStatus({
+            emailVerified: verified,
+            canReport: verified,
+            reportingEmail: "unverified@example.com",
+          }),
+        );
+      }
+      if (url === "/api/glink/verify/start") {
+        return jsonResponse({
+          challengeId: "chl_reset",
+          expiresAt: "2026-12-07T21:00:00Z",
+          resendAfterSeconds: 60,
+        });
+      }
+      if (url === "/api/glink/uploads") {
+        uploadCalls++;
+        return jsonResponse({
+          imageId: `img_${uploadCalls}`,
+          uploadUrl: `https://r2.example.com/upload/img_${uploadCalls}`,
+          publicUrl: `https://glink.so/api/images/img_${uploadCalls}`,
+        });
+      }
+      if (url.startsWith("https://r2.example.com/upload/")) {
+        return new Response(null, { status: 200 });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const { rerender } = render(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog open onOpenChange={vi.fn()} />
+      </GlinkProvider>,
+    );
+
+    await screen.findByTestId("glink-verify-step");
+    const desc = screen.getByPlaceholderText(/Details/i);
+    const pastedPng = new File([new Uint8Array([1, 2, 3])], "blocked.png", {
+      type: "image/png",
+    });
+
+    // Paste MUST be blocked while needsVerification is true
+    fireEvent.paste(desc, {
+      clipboardData: {
+        items: [{ kind: "file", getAsFile: () => pastedPng }],
+      },
+    });
+    expect(uploadCalls).toBe(0);
+
+    // Start OTP challenge so challengeId is populated
+    fireEvent.click(screen.getByRole("button", { name: /Send code/i }));
+    await screen.findByLabelText("Verification code");
+
+    // Close dialog -> OTP state must reset
+    rerender(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog open={false} onOpenChange={vi.fn()} />
+      </GlinkProvider>,
+    );
+    rerender(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog open onOpenChange={vi.fn()} />
+      </GlinkProvider>,
+    );
+    expect(screen.queryByLabelText("Verification code")).not.toBeInTheDocument();
+
+    // Now test verified user: empty details rejected + closing clears uploads
+    verified = true;
+    const { rerender: rerenderVerified } = render(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog open onOpenChange={vi.fn()} />
+      </GlinkProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByPlaceholderText("Summary").length).toBeGreaterThan(0);
+    });
+    const summaries = screen.getAllByPlaceholderText("Summary");
+    const descs = screen.getAllByPlaceholderText(/Details/i);
+    const verifiedSummary = summaries[summaries.length - 1]!;
+    const verifiedDesc = descs[descs.length - 1]!;
+
+    fireEvent.change(verifiedSummary, { target: { value: "Title only" } });
+    fireEvent.submit(verifiedSummary.closest("form")!);
+    expect(await screen.findByText("Details are required.")).toBeInTheDocument();
+
+    // Upload a file, then close and reopen -> attachment must be cleared
+    const clipFile = new File([new Uint8Array([9, 8, 7])], "leaked.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(verifiedDesc, {
+      clipboardData: {
+        items: [{ kind: "file", getAsFile: () => clipFile }],
+      },
+    });
+    await screen.findByText("leaked.png");
+
+    rerenderVerified(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog open={false} onOpenChange={vi.fn()} />
+      </GlinkProvider>,
+    );
+    rerenderVerified(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog open onOpenChange={vi.fn()} />
+      </GlinkProvider>,
+    );
+    expect(screen.queryByText("leaked.png")).not.toBeInTheDocument();
   });
 });
 
@@ -637,6 +757,100 @@ describe("<GlinkClaimModal /> — 2-way claim preview, selective confirm & dismi
       await screen.findByText(/Connected Glink email does not match/i),
     ).toBeInTheDocument();
   });
+
+  it("does not double-mint handoff on Sign in with Glink and sets referrerPolicy=no-referrer on claimUrl", async () => {
+    let handoffCalls = 0;
+    let previewCalls = 0;
+    let linked = false;
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(
+          makeBaseStatus({
+            glinkAccount: linked
+              ? {
+                  id: "u_linked",
+                  name: "Alice",
+                  username: "alice",
+                  email: "alice@example.com",
+                  avatarUrl: null,
+                  linkedAt: "2026-12-07T20:00:00Z",
+                }
+              : null,
+          }),
+        );
+      }
+      if (url === "/api/glink/account/claim-handoff") {
+        handoffCalls++;
+        return jsonResponse({
+          handoffToken: `htok_${handoffCalls}`,
+          claimUrl: `https://glink.so/claim?token=htok_${handoffCalls}`,
+          expiresAt: "2026-12-07T21:00:00Z",
+          email: "alice@example.com",
+          claimableCount: 1,
+          requests: [
+            {
+              id: "req_a",
+              title: "Pending claim item",
+              createdAt: "2026-12-05T10:00:00Z",
+              category: { id: "cat_bug", name: "Bug" },
+            },
+          ],
+        });
+      }
+      if (url === "/api/glink/account/claim/preview") {
+        previewCalls++;
+        return jsonResponse({
+          email: "alice@example.com",
+          sourceApp: "artisto",
+          projectName: "Artisto",
+          expiresAt: "2026-12-07T21:00:00Z",
+          requests: [
+            {
+              id: "req_a",
+              title: "Pending claim item",
+              createdAt: "2026-12-05T10:00:00Z",
+              category: { id: "cat_bug", name: "Bug" },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => {
+      linked = true;
+      setTimeout(() => {
+        const bc = new BroadcastChannel("glink:oauth");
+        bc.postMessage({ type: "glink:oauth", ok: true });
+        bc.close();
+      }, 0);
+      return null;
+    });
+
+    try {
+      render(
+        <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+          <GlinkClaimModal open onOpenChange={vi.fn()} />
+        </GlinkProvider>,
+      );
+
+      await screen.findByText("Pending claim item");
+
+      const claimLink = screen.getByRole("link", { name: /Claim on Glink/i });
+      expect(claimLink).toHaveAttribute("referrerpolicy", "no-referrer");
+      expect(claimLink).toHaveAttribute("rel", "noopener noreferrer");
+
+      fireEvent.click(screen.getByRole("button", { name: /Sign in with Glink/i }));
+
+      await screen.findByRole("button", { name: /Claim 1/i });
+      expect(handoffCalls).toBe(1);
+      expect(previewCalls).toBe(1);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });
 
 describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
@@ -693,7 +907,11 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
     expect(iframe.src).toBe(
       "https://glink.so/kitze/artisto/widget?theme=dark&backgroundColor=%23141414",
     );
-    expect(iframe.getAttribute("sandbox")).toContain("allow-scripts");
+    expect(iframe.getAttribute("sandbox")).toBe(
+      "allow-scripts allow-forms allow-popups",
+    );
+    expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
 
     // Untrusted origin resize message must be ignored
     window.dispatchEvent(
@@ -704,7 +922,26 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
     );
     expect(onResize).not.toHaveBeenCalled();
 
-    // Valid origin resize message updates height
+    // Bare "resize" alias from expected origin MUST be ignored
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "https://glink.so",
+        source: iframe.contentWindow,
+        data: { type: "resize", height: 700 },
+      }),
+    );
+    expect(onResize).not.toHaveBeenCalled();
+
+    // Message with missing/mismatched event.source MUST be ignored
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "https://glink.so",
+        data: { type: "glink:resize", height: 700 },
+      }),
+    );
+    expect(onResize).not.toHaveBeenCalled();
+
+    // Valid origin + matching contentWindow + glink:resize message updates height
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -718,6 +955,229 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
       expect(onResize).toHaveBeenCalledWith(640);
     });
     expect(iframe.style.height).toBe("640px");
+  });
+
+  it("rejects mismatched-origin and javascript: embed URLs from BFF and does not refetch on inline onError callbacks", async () => {
+    let embedUrlCalls = 0;
+    let returnedUrl = "https://evil.attacker.example/xss";
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(makeBaseStatus());
+      }
+      if (url.startsWith("/api/glink/embed-url")) {
+        embedUrlCalls++;
+        return jsonResponse({ url: returnedUrl });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const onError1 = vi.fn();
+    const { rerender } = render(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkEmbed kind="widget" authenticated onError={onError1} />
+      </GlinkProvider>,
+    );
+
+    expect(
+      await screen.findByText(/Rejected untrusted embed URL/i),
+    ).toBeInTheDocument();
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(onError1).toHaveBeenCalledTimes(1);
+
+    // Re-rendering with a fresh inline onError callback MUST NOT trigger a refetch!
+    rerender(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkEmbed kind="widget" authenticated onError={() => {}} />
+      </GlinkProvider>,
+    );
+    expect(embedUrlCalls).toBe(1);
+
+    // javascript: URL from BFF is also rejected
+    returnedUrl = "javascript:alert(1)";
+    rerender(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkEmbed kind="create-request" authenticated onError={() => {}} />
+      </GlinkProvider>,
+    );
+    expect(
+      await screen.findByText(/Rejected untrusted embed URL/i),
+    ).toBeInTheDocument();
+    expect(document.querySelector("iframe")).toBeNull();
+  });
+
+  it("resets iframeLoaded when resolvedUrl changes and guards minHeight > maxHeight", () => {
+    const onLoad = vi.fn();
+    const { rerender } = render(
+      <GlinkEmbed
+        kind="changelog-summary"
+        username="kitze"
+        projectSlug="artisto"
+        slug="v1"
+        minHeight={500}
+        maxHeight={300}
+        onLoad={onLoad}
+      />,
+    );
+
+    const iframe = screen.getByTitle("Glink changelog-summary") as HTMLIFrameElement;
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+
+    fireEvent.load(iframe);
+    expect(onLoad).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+
+    // Changing slug changes resolvedUrl -> iframeLoaded resets & Loading… reappears
+    rerender(
+      <GlinkEmbed
+        kind="changelog-summary"
+        username="kitze"
+        projectSlug="artisto"
+        slug="v2"
+        minHeight={500}
+        maxHeight={300}
+        onLoad={onLoad}
+      />,
+    );
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+
+    // Resize below minHeight or above invalid maxHeight clamps safely to safeMinHeight (500)
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://glink.so",
+          source: iframe.contentWindow,
+          data: { type: "glink:resize", height: 900 },
+        }),
+      );
+    });
+    expect(iframe.style.height).toBe("500px");
+  });
+
+  it("renders null when status.enabled is false, hides Report when !canReport, resets thread on close, filters unsafe URLs, surfaces account errors, and restores focus", async () => {
+    let changelogsFetched = 0;
+    const disabledFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(makeBaseStatus({ enabled: false }));
+      }
+      if (url === "/api/glink/changelogs") {
+        changelogsFetched++;
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const { unmount } = render(
+      <GlinkProvider fetchImpl={disabledFetch} pollIntervalMs={0}>
+        <GlinkNotificationBell defaultOpen />
+      </GlinkProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: /Notifications/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(changelogsFetched).toBe(0);
+    unmount();
+
+    // Enabled project with canReport=false, unsafe URLs, and failing disconnect
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(
+          makeBaseStatus({
+            canReport: false,
+            glinkAccount: {
+              id: "u_1",
+              name: "Alice",
+              username: "alice",
+              email: "alice@example.com",
+              avatarUrl: null,
+              linkedAt: "2026-12-07T18:00:00Z",
+            },
+          }),
+        );
+      }
+      if (url === "/api/glink/changelogs") {
+        return jsonResponse({
+          changelogs: [
+            {
+              ...sampleChangelogs[0]!,
+              url: "javascript:alert(1)",
+              entries: [
+                {
+                  id: "e_xss",
+                  content: "Media check",
+                  media: [
+                    { url: "http://evil.example/track.png", mimeType: "image/png" },
+                    { url: "https://glink.so/api/images/safe.png", mimeType: "image/png" },
+                  ],
+                },
+              ],
+            },
+          ],
+          unseenCount: 1,
+          unreadCount: 1,
+        });
+      }
+      if (url === "/api/glink/requests") {
+        return jsonResponse({ requests: [sampleRequestItem], unreadCount: 1 });
+      }
+      if (url === "/api/glink/requests/req_1") {
+        return jsonResponse(sampleThread);
+      }
+      if (url === "/api/glink/account" && init?.method === "DELETE") {
+        return jsonResponse({ error: "Disconnect failed on server" }, 500);
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    render(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkNotificationBell />
+      </GlinkProvider>,
+    );
+
+    const bellBtn = await screen.findByRole("button", { name: /Notifications/i });
+    fireEvent.click(bellBtn);
+
+    await screen.findByText("v2.4 — Instant Sync");
+
+    // + Report button is hidden when canReport is false
+    expect(screen.queryByRole("button", { name: /Report/i })).not.toBeInTheDocument();
+
+    // Unsafe javascript: changelog url rendered as plain span (no <a>), unsafe http media stripped
+    expect(screen.queryByRole("link", { name: /v2.4 — Instant Sync/i })).not.toBeInTheDocument();
+    const imgs = document.querySelectorAll("img");
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]?.getAttribute("src")).toBe("https://glink.so/api/images/safe.png");
+
+    // Disconnect error surfaces cleanly in footer alert
+    fireEvent.click(screen.getByRole("button", { name: /Disconnect/i }));
+    expect(
+      await screen.findByText("Disconnect failed on server"),
+    ).toBeInTheDocument();
+
+    // Open a request thread, then close via Escape -> restores focus to bell button & resets selectedRequestId
+    fireEvent.click(screen.getByRole("tab", { name: /Requests/i }));
+    await screen.findByText("Canvas flickers on zoom");
+    fireEvent.click(screen.getByText("Canvas flickers on zoom"));
+    await screen.findByText("Reproduced on Safari 19 — fix incoming.");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(bellBtn);
+
+    // Reopening on Requests tab shows list, NOT the previously selected thread
+    fireEvent.click(bellBtn);
+    await screen.findByText("Canvas flickers on zoom");
+    expect(
+      screen.queryByText("Reproduced on Safari 19 — fix incoming."),
+    ).not.toBeInTheDocument();
   });
 
   it("caps bell badge at 99+, hides when 0, and supports Mark all read & authenticated embed", async () => {

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isAllowedRemoteUrl } from "../core/embed.js";
 import { GlinkApiError } from "../core/types.js";
 import type {
   GlinkClaimConfirmResult,
@@ -6,6 +7,7 @@ import type {
   GlinkClaimPreview,
 } from "../core/types.js";
 import { useGlink, useGlinkAccount, type GlinkThemeMode } from "./context.js";
+import { useDialogFocus } from "./focus.js";
 import { CheckIcon, ExternalLinkIcon, LinkIcon, XIcon } from "./icons.js";
 import { cn, formatRelativeDate } from "./utils.js";
 
@@ -26,7 +28,7 @@ export function GlinkClaimModal({
   className,
   onCompleted,
 }: GlinkClaimModalProps) {
-  const { theme: providerTheme } = useGlink();
+  const { store, theme: providerTheme } = useGlink();
   const {
     glinkAccount,
     connect,
@@ -47,37 +49,62 @@ export function GlinkClaimModal({
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<GlinkClaimConfirmResult | null>(null);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const glinkAccountRef = useRef(glinkAccount);
+  const startClaimHandoffRef = useRef(startClaimHandoff);
+  const previewClaimRef = useRef(previewClaim);
+  const connectingRef = useRef(false);
+  const previewedKeyRef = useRef<string | null>(null);
+
+  glinkAccountRef.current = glinkAccount;
+  startClaimHandoffRef.current = startClaimHandoff;
+  previewClaimRef.current = previewClaim;
+
+  useDialogFocus(open, dialogRef, { trapFocus: true });
+
+  // Mint or load handoff ONCE per open — never re-mint on glinkAccount/callback changes.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      previewedKeyRef.current = null;
+      return;
+    }
 
     let cancelled = false;
     setError(null);
     setResult(null);
+    setPreview(null);
+    previewedKeyRef.current = null;
 
     async function load() {
       setLoading(true);
       try {
-        const activeHandoff = initialHandoff ?? (await startClaimHandoff());
+        const activeHandoff =
+          initialHandoff ?? (await startClaimHandoffRef.current());
         if (cancelled) return;
         setHandoff(activeHandoff);
         const ids = new Set(activeHandoff.requests.map((r) => r.id));
         setSelectedIds(ids);
         setDismissedIds(new Set());
 
-        if (glinkAccount && activeHandoff.claimableCount > 0) {
-          const prev = await previewClaim(activeHandoff.handoffToken);
+        const account = glinkAccountRef.current;
+        if (account && activeHandoff.claimableCount > 0) {
+          const key = `${activeHandoff.handoffToken}:${account.id}`;
+          previewedKeyRef.current = key;
+          const prev = await previewClaimRef.current(activeHandoff.handoffToken);
           if (cancelled) return;
           setPreview(prev);
           setSelectedIds(new Set(prev.requests.map((r) => r.id)));
-        } else {
-          setPreview(null);
         }
       } catch (err) {
         if (cancelled) return;
         if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
           setError(err.message);
         } else {
-          setError(err instanceof Error ? err.message : "Failed to load claimable requests.");
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load claimable requests.",
+          );
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -88,7 +115,53 @@ export function GlinkClaimModal({
     return () => {
       cancelled = true;
     };
-  }, [open, initialHandoff, glinkAccount?.id, startClaimHandoff, previewClaim]);
+  }, [open, initialHandoff]);
+
+  // If glinkAccount finishes loading asynchronously after handoff was fetched
+  // (e.g. initial status fetch resolved), preview the EXISTING handoff token
+  // without minting a duplicate handoff or racing with handleConnectAndPreview.
+  useEffect(() => {
+    if (!open || !glinkAccount || !handoff || handoff.claimableCount <= 0) {
+      return;
+    }
+    if (connectingRef.current) return;
+
+    const key = `${handoff.handoffToken}:${glinkAccount.id}`;
+    if (previewedKeyRef.current === key) return;
+    previewedKeyRef.current = key;
+
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    void previewClaimRef
+      .current(handoff.handoffToken)
+      .then((prev) => {
+        if (cancelled) return;
+        setPreview(prev);
+        setSelectedIds(new Set(prev.requests.map((r) => r.id)));
+        setDismissedIds(new Set());
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
+          setError(err.message);
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load claimable requests.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, glinkAccount?.id, handoff]);
 
   useEffect(() => {
     if (!open) return;
@@ -140,6 +213,7 @@ export function GlinkClaimModal({
   };
 
   const handleConnectAndPreview = async () => {
+    connectingRef.current = true;
     setConnecting(true);
     setError(null);
     try {
@@ -149,14 +223,26 @@ export function GlinkClaimModal({
         return;
       }
       if (handoff) {
+        const connectedAccountId =
+          store.getSnapshot().status?.glinkAccount?.id ?? "connected";
+        previewedKeyRef.current = `${handoff.handoffToken}:${connectedAccountId}`;
         const prev = await previewClaim(handoff.handoffToken);
         setPreview(prev);
         setSelectedIds(new Set(prev.requests.map((r) => r.id)));
         setDismissedIds(new Set());
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to connect Glink account.");
+      if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
+        setError(err.message);
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Failed to connect Glink account.",
+        );
+      }
     } finally {
+      connectingRef.current = false;
       setConnecting(false);
     }
   };
@@ -195,6 +281,8 @@ export function GlinkClaimModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className={cn("glink-dialog glink-claim-dialog", className)}
         role="dialog"
         aria-modal="true"
@@ -316,11 +404,12 @@ export function GlinkClaimModal({
               </button>
             ) : !glinkAccount ? (
               <>
-                {handoff?.claimUrl && (
+                {handoff?.claimUrl && isAllowedRemoteUrl(handoff.claimUrl) && (
                   <a
                     href={handoff.claimUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    referrerPolicy="no-referrer"
                     className="glink-btn glink-btn-secondary"
                   >
                     Claim on Glink

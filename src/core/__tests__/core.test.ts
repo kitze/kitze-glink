@@ -6,9 +6,12 @@ import {
   GlinkApiError,
   GLINK_MAX_IMAGE_BYTES,
   GLINK_MAX_VIDEO_BYTES,
+  isSafeMediaOrLinkUrl,
   validateGlinkUploadFile,
   type GlinkChangelog,
+  type GlinkRequestListItem,
   type GlinkStatus,
+  type GlinkThread,
 } from "../../core.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -105,6 +108,55 @@ describe("buildGlinkEmbedUrl", () => {
       }),
     ).toBe("https://glink.so/kitze/artisto/changelog/summary/2.0.0/2.4.0");
   });
+
+  it("allows localhost http:// baseUrl and rejects javascript:, data:, and untrusted http://", () => {
+    expect(
+      buildGlinkEmbedUrl({
+        baseUrl: "http://localhost:3000",
+        username: "kitze",
+        projectSlug: "artisto",
+        kind: "widget",
+      }),
+    ).toBe("http://localhost:3000/kitze/artisto/widget");
+
+    expect(
+      buildGlinkEmbedUrl({
+        baseUrl: "http://127.0.0.1:4000",
+        username: "kitze",
+        projectSlug: "artisto",
+        kind: "widget",
+      }),
+    ).toBe("http://127.0.0.1:4000/kitze/artisto/widget");
+
+    expect(() =>
+      buildGlinkEmbedUrl({
+        baseUrl: "javascript:alert(1)",
+        username: "kitze",
+        projectSlug: "artisto",
+        kind: "widget",
+      }),
+    ).toThrow(/Invalid Glink embed baseUrl/);
+
+    expect(() =>
+      buildGlinkEmbedUrl({
+        baseUrl: "http://evil.example",
+        username: "kitze",
+        projectSlug: "artisto",
+        kind: "widget",
+      }),
+    ).toThrow(/Invalid Glink embed baseUrl/);
+  });
+
+  it("validates media and link URLs via isSafeMediaOrLinkUrl allowlist", () => {
+    expect(isSafeMediaOrLinkUrl("https://glink.so/changelog/v1")).toBe(true);
+    expect(isSafeMediaOrLinkUrl("/api/images/img_1")).toBe(true);
+    expect(isSafeMediaOrLinkUrl("http://localhost:3000/img.png")).toBe(true);
+    expect(isSafeMediaOrLinkUrl("http://127.0.0.1:8080/img.png")).toBe(true);
+    expect(isSafeMediaOrLinkUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeMediaOrLinkUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isSafeMediaOrLinkUrl("http://evil.example/img.png")).toBe(false);
+    expect(isSafeMediaOrLinkUrl("//evil.example/img.png")).toBe(false);
+  });
 });
 
 describe("createGlinkClient & uploadFile", () => {
@@ -187,14 +239,86 @@ describe("createGlinkClient & uploadFile", () => {
       emailProof: "proof_123",
     });
 
-    // Presigned PUT check: raw file body, Content-Type set, no API key or BFF headers
+    // Presigned PUT check: raw file body, credentials: "omit", Content-Type set, no API key or BFF headers
     expect(calls[1]?.url).toBe("https://r2.example.com/presigned/img_99?sig=abc");
     expect(calls[1]?.init?.method).toBe("PUT");
+    expect(calls[1]?.init?.credentials).toBe("omit");
     expect(calls[1]?.init?.body).toBe(file);
     const putHeaders = calls[1]?.init?.headers as Record<string, string>;
     expect(putHeaders["Content-Type"]).toBe("image/png");
     expect(putHeaders["x-api-key"]).toBeUndefined();
     expect(putHeaders["x-custom-bff"]).toBeUndefined();
+    expect(putHeaders["X-Requested-With"]).toBeUndefined();
+
+    // BFF request includes CSRF X-Requested-With header
+    const bffHeaders = calls[0]?.init?.headers as Record<string, string>;
+    expect(bffHeaders["X-Requested-With"]).toBe("glink");
+  });
+
+  it("rejects untrusted presigned uploadUrl schemes before issuing PUT", async () => {
+    const putSpy = vi.fn();
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/uploads") {
+        return jsonResponse({
+          imageId: "img_bad",
+          uploadUrl: "http://evil.attacker.example/upload",
+          publicUrl: "https://glink.so/api/images/img_bad",
+        });
+      }
+      putSpy(url);
+      return new Response(null, { status: 200 });
+    };
+
+    const client = createGlinkClient({ fetchImpl });
+    const file = new File([new Uint8Array([1, 2])], "a.png", {
+      type: "image/png",
+    });
+    await expect(client.uploadFile(file)).rejects.toMatchObject({
+      code: "INVALID_UPLOAD_URL",
+    });
+    expect(putSpy).not.toHaveBeenCalled();
+  });
+
+  it("sends X-Requested-With on every BFF call, uses POST for unread, avoids ?markRead=1 on GET, and sends explicit authenticated=0|1", async () => {
+    const calls: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: init?.body ? String(init.body) : undefined,
+      });
+      return jsonResponse({ ok: true, id: "req_1", url: "https://glink.so/a/b/widget" });
+    };
+
+    const client = createGlinkClient({ fetchImpl });
+    await client.getStatus();
+    await client.getRequest("req_1");
+    await client.markChangelogsUnread(["chg_1"]);
+    await client.markRequestUnread("req_1");
+    await client.getEmbedUrl({ kind: "widget" });
+    await client.getEmbedUrl({ kind: "widget", authenticated: true });
+    await client.getEmbedUrl({ kind: "widget", mintSession: true });
+
+    for (const c of calls) {
+      expect(c.headers["X-Requested-With"]).toBe("glink");
+    }
+    expect(calls[1]?.url).toBe("/api/glink/requests/req_1");
+    expect(calls[1]?.url).not.toContain("markRead");
+    expect(calls[2]).toMatchObject({
+      method: "POST",
+      url: "/api/glink/changelogs/unread",
+      body: JSON.stringify({ ids: ["chg_1"] }),
+    });
+    expect(calls[3]).toMatchObject({
+      method: "POST",
+      url: "/api/glink/requests/req_1/unread",
+    });
+    expect(calls[4]?.url).toContain("authenticated=0");
+    expect(calls[5]?.url).toContain("authenticated=1");
+    expect(calls[6]?.url).toContain("authenticated=1");
+    expect(calls[6]?.url).toContain("mintSession=1");
   });
 
   it("parses API error responses into GlinkApiError with code and status", async () => {
@@ -276,7 +400,7 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
 
     expect(calls).toContain("POST /api/glink/changelogs/seen");
     expect(calls).toContain("POST /api/glink/changelogs/read");
-    expect(calls).toContain("DELETE /api/glink/changelogs/read");
+    expect(calls).toContain("POST /api/glink/changelogs/unread");
   });
 
   it("rolls back optimistic changelog read state when BFF request fails", async () => {
@@ -307,7 +431,313 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
     expect(store.getSnapshot().status?.totalUnread).toBe(1);
   });
 
-  it("strictly validates event.origin === window.location.origin in connectAccount()", async () => {
+  it("rolls back only the failed item on concurrent markChangelogsRead without clobbering sibling item", async () => {
+    let rejectFirst!: (res: Response) => void;
+    let resolveSecond!: (res: Response) => void;
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(
+          makeStatus({ unreadChangelogs: 2, unseenChangelogs: 2, unreadRequests: 0, totalUnread: 2 }),
+        );
+      }
+      if (url === "/api/glink/changelogs") {
+        return jsonResponse({
+          changelogs: [
+            makeChangelog({ id: "chg_1", seen: false, read: false }),
+            makeChangelog({ id: "chg_2", seen: false, read: false }),
+          ],
+          unseenCount: 2,
+          unreadCount: 2,
+        });
+      }
+      if (url === "/api/glink/changelogs/read" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { ids: string[] };
+        if (body.ids[0] === "chg_1") {
+          return new Promise<Response>((resolve) => {
+            rejectFirst = resolve;
+          });
+        }
+        return new Promise<Response>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const store = createGlinkStore({ fetchImpl });
+    await store.fetchStatus();
+    await store.fetchChangelogs();
+
+    const p1 = store.markChangelogsRead(["chg_1"]);
+    const p2 = store.markChangelogsRead(["chg_2"]);
+
+    // Both optimistically read
+    expect(store.getSnapshot().unreadChangelogsCount).toBe(0);
+
+    // Second succeeds, first fails
+    resolveSecond(jsonResponse({ ok: true, count: 1 }));
+    await p2;
+
+    rejectFirst(jsonResponse({ error: "Transient error" }, 500));
+    await expect(p1).rejects.toThrow(/Transient error/);
+
+    // chg_1 rolled back to unread, chg_2 MUST remain read!
+    const snap = store.getSnapshot();
+    expect(snap.changelogs.find((c) => c.id === "chg_1")?.read).toBe(false);
+    expect(snap.changelogs.find((c) => c.id === "chg_2")?.read).toBe(true);
+    expect(snap.unreadChangelogsCount).toBe(1);
+    expect(snap.status?.totalUnread).toBe(1);
+  });
+
+  it("rolls back only the failed request on concurrent markRequestRead without clobbering sibling request", async () => {
+    const makeReq = (id: string): GlinkRequestListItem => ({
+      id,
+      title: `Req ${id}`,
+      contentPreview: "Body",
+      createdAt: "2026-12-07T16:00:00Z",
+      updatedAt: "2026-12-07T19:00:00Z",
+      closed: false,
+      public: false,
+      statusLabel: "Open",
+      statusColor: null,
+      category: null,
+      commentCount: 1,
+      lastCommentAt: "2026-12-07T19:00:00Z",
+      lastCommentByOwner: true,
+      lastStatusChangeAt: null,
+      lastOwnerActivityAt: "2026-12-07T19:00:00Z",
+      lastOwnerActivityKind: "owner_reply",
+      claimed: false,
+      seen: false,
+      seenAt: null,
+      read: false,
+      readAt: null,
+      unread: true,
+      unreadReason: "owner_reply",
+    });
+
+    let failReq1!: (res: Response) => void;
+    let okReq2!: (res: Response) => void;
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(
+          makeStatus({ unreadChangelogs: 0, unseenChangelogs: 0, unreadRequests: 2, totalUnread: 2 }),
+        );
+      }
+      if (url === "/api/glink/requests") {
+        return jsonResponse({
+          requests: [makeReq("req_1"), makeReq("req_2")],
+          unreadCount: 2,
+        });
+      }
+      if (url === "/api/glink/requests/req_1/read") {
+        return new Promise<Response>((r) => {
+          failReq1 = r;
+        });
+      }
+      if (url === "/api/glink/requests/req_2/read") {
+        return new Promise<Response>((r) => {
+          okReq2 = r;
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const store = createGlinkStore({ fetchImpl });
+    await store.fetchStatus();
+    await store.fetchRequests();
+
+    const p1 = store.markRequestRead("req_1");
+    const p2 = store.markRequestRead("req_2");
+
+    okReq2(jsonResponse({ ok: true }));
+    await p2;
+
+    failReq1(jsonResponse({ error: "DB error" }, 500));
+    await expect(p1).rejects.toThrow(/DB error/);
+
+    const snap = store.getSnapshot();
+    expect(snap.requests.find((r) => r.id === "req_1")?.unread).toBe(true);
+    expect(snap.requests.find((r) => r.id === "req_2")?.unread).toBe(false);
+    expect(snap.unreadRequestsCount).toBe(1);
+    expect(snap.status?.totalUnread).toBe(1);
+  });
+
+  it("ignores out-of-order stale fetchStatus responses via sequence counter", async () => {
+    let resolveFirst!: (res: Response) => void;
+    let resolveSecond!: (res: Response) => void;
+    let count = 0;
+
+    const fetchImpl: typeof fetch = async () => {
+      count++;
+      if (count === 1) {
+        return new Promise<Response>((r) => {
+          resolveFirst = r;
+        });
+      }
+      return new Promise<Response>((r) => {
+        resolveSecond = r;
+      });
+    };
+
+    const store = createGlinkStore({ fetchImpl });
+    const p1 = store.fetchStatus();
+    const p2 = store.fetchStatus();
+
+    // Second resolves first with newer count=5
+    resolveSecond(jsonResponse(makeStatus({ unreadChangelogs: 5, totalUnread: 5, unreadRequests: 0 })));
+    await p2;
+    expect(store.getSnapshot().status?.totalUnread).toBe(5);
+
+    // First (stale) resolves later with old count=1 -> MUST be ignored!
+    resolveFirst(jsonResponse(makeStatus({ unreadChangelogs: 1, totalUnread: 1, unreadRequests: 0 })));
+    await p1;
+    expect(store.getSnapshot().status?.totalUnread).toBe(5);
+  });
+
+  it("tracks emailProof expiry and clears expired proof so UI re-verifies", async () => {
+    const baseNow = Date.parse("2026-12-07T20:00:00Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow);
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(makeStatus({ emailVerified: false, canReport: false }));
+      }
+      if (url === "/api/glink/verify/confirm") {
+        return jsonResponse({
+          verified: true,
+          email: "alice@example.com",
+          emailProof: "proof_short",
+          expiresAt: "2026-12-07T20:05:00Z",
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const store = createGlinkStore({ fetchImpl });
+    await store.fetchStatus();
+    await store.confirmVerify("chl_1", "123456");
+
+    expect(store.getSnapshot().emailProof).toBe("proof_short");
+    expect(store.getSnapshot().emailProofExpiresAt).toBe(Date.parse("2026-12-07T20:05:00Z"));
+    expect(store.getSnapshot().status?.emailVerified).toBe(true);
+    expect(store.getValidEmailProof()).toBe("proof_short");
+
+    // Advance past expiresAt
+    nowSpy.mockReturnValue(Date.parse("2026-12-07T20:06:00Z"));
+    expect(store.isEmailProofExpired()).toBe(true);
+    await expect(
+      store.createRequest({ title: "Bug", content: "Details" }),
+    ).rejects.toMatchObject({ code: "EMAIL_PROOF_EXPIRED" });
+
+    expect(store.getSnapshot().emailProof).toBeNull();
+    expect(store.getSnapshot().emailProofExpiresAt).toBeNull();
+    expect(store.getSnapshot().status?.emailVerified).toBe(false);
+    expect(store.getSnapshot().status?.canReport).toBe(false);
+
+    store.destroy();
+    nowSpy.mockRestore();
+  });
+
+  it("bounds threadsById cache to 25 threads and uses unique local close/reopen event IDs", async () => {
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/close")) {
+        return jsonResponse({ id: "req_26", closed: true });
+      }
+      if (url.endsWith("/reopen")) {
+        return jsonResponse({ id: "req_26", closed: false });
+      }
+      const id = url.split("/").pop() ?? "req_0";
+      const thread: GlinkThread = {
+        id,
+        title: `Thread ${id}`,
+        content: "Body",
+        createdAt: "2026-12-07T18:00:00Z",
+        updatedAt: "2026-12-07T18:00:00Z",
+        closed: false,
+        public: false,
+        statusLabel: "Open",
+        statusColor: null,
+        claimed: false,
+        category: null,
+        images: [],
+        events: [],
+        comments: [],
+        seen: true,
+        read: true,
+        unread: false,
+        unreadReason: null,
+      };
+      return jsonResponse(thread);
+    };
+
+    const store = createGlinkStore({ fetchImpl });
+    for (let i = 1; i <= 26; i++) {
+      await store.openThread(`req_${i}`);
+    }
+    expect(Object.keys(store.getSnapshot().threadsById)).toHaveLength(25);
+    expect(store.getSnapshot().threadsById["req_1"]).toBeUndefined();
+    expect(store.getSnapshot().threadsById["req_26"]).toBeDefined();
+
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    await store.closeRequest("req_26");
+    await store.reopenRequest("req_26");
+    const events = store.getSnapshot().threadsById["req_26"]?.events ?? [];
+    expect(events).toHaveLength(2);
+    expect(events[0]?.id).not.toBe(events[1]?.id);
+    nowSpy.mockRestore();
+  });
+
+  it("completes OAuth connectAccount() via BroadcastChannel with noopener,noreferrer even when window.open returns null", async () => {
+    let statusFetchCount = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      if (String(input) === "/api/glink/status") {
+        statusFetchCount++;
+        return jsonResponse(
+          makeStatus({
+            glinkAccount: {
+              id: "u_bc",
+              name: "Kitze",
+              username: "kitze",
+              email: "alice@example.com",
+              avatarUrl: null,
+              linkedAt: "2026-12-07T20:00:00Z",
+            },
+          }),
+        );
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    // Real browsers return null when noopener,noreferrer is passed to window.open
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+
+    const store = createGlinkStore({ fetchImpl });
+    const connectPromise = store.connectAccount({ timeoutMs: 5000 });
+
+    const features = String(openSpy.mock.calls[0]?.[2] ?? "");
+    expect(features).toContain("noopener,noreferrer");
+    expect(features).not.toContain("noopener=no");
+
+    const sender = new BroadcastChannel("glink:oauth");
+    sender.postMessage({ type: "glink:oauth", ok: true });
+
+    const result = await connectPromise;
+    sender.close();
+    expect(result).toEqual({ ok: true, error: undefined });
+    expect(statusFetchCount).toBe(1);
+    expect(store.getSnapshot().status?.glinkAccount?.username).toBe("kitze");
+
+    openSpy.mockRestore();
+  });
+
+  it("strictly validates event.origin AND event.source === popup in connectAccount() fallback", async () => {
     let statusFetchCount = 0;
     const fetchImpl: typeof fetch = async (input) => {
       if (String(input) === "/api/glink/status") {
@@ -331,51 +761,69 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
       return jsonResponse({ ok: true });
     };
 
+    const originalBC = globalThis.BroadcastChannel;
+    // Simulate environment without BroadcastChannel to verify postMessage fallback
+    // @ts-expect-error testing fallback without BroadcastChannel
+    globalThis.BroadcastChannel = undefined;
+
     const fakePopup = { closed: false, close: vi.fn() } as unknown as Window;
     const openSpy = vi.spyOn(window, "open").mockReturnValue(fakePopup);
 
-    const store = createGlinkStore({ fetchImpl });
-    const connectPromise = store.connectAccount({ timeoutMs: 5000 });
+    try {
+      const store = createGlinkStore({ fetchImpl });
+      const connectPromise = store.connectAccount({ timeoutMs: 5000 });
 
-    expect(openSpy).toHaveBeenCalledWith(
-      "/api/glink/account/connect?popup=1",
-      "glink_oauth_connect",
-      expect.stringContaining("popup=yes"),
-    );
+      const features = String(openSpy.mock.calls[0]?.[2] ?? "");
+      expect(features).toContain("popup=yes");
+      expect(features).not.toContain("noopener=no");
 
-    // Evil cross-origin message MUST be ignored
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        origin: "https://evil.attacker.example",
-        data: { type: "glink:oauth", ok: true },
-      }),
-    );
-    expect(fakePopup.close).not.toHaveBeenCalled();
-    expect(statusFetchCount).toBe(0);
+      // Evil cross-origin message MUST be ignored
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://evil.attacker.example",
+          source: fakePopup,
+          data: { type: "glink:oauth", ok: true },
+        }),
+      );
+      expect(fakePopup.close).not.toHaveBeenCalled();
+      expect(statusFetchCount).toBe(0);
 
-    // Wrong message type from same origin MUST be ignored
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        origin: window.location.origin,
-        data: { type: "other:event", ok: true },
-      }),
-    );
-    expect(fakePopup.close).not.toHaveBeenCalled();
+      // Same-origin message with wrong/missing event.source MUST be ignored
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          data: { type: "glink:oauth", ok: true },
+        }),
+      );
+      expect(fakePopup.close).not.toHaveBeenCalled();
 
-    // Legitimate same-origin glink:oauth message succeeds & refreshes status
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        origin: window.location.origin,
-        data: { type: "glink:oauth", ok: true },
-      }),
-    );
+      // Wrong message type from same origin + popup MUST be ignored
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          source: fakePopup,
+          data: { type: "other:event", ok: true },
+        }),
+      );
+      expect(fakePopup.close).not.toHaveBeenCalled();
 
-    const result = await connectPromise;
-    expect(result).toEqual({ ok: true, error: undefined });
-    expect(fakePopup.close).toHaveBeenCalledTimes(1);
-    expect(statusFetchCount).toBe(1);
-    expect(store.getSnapshot().status?.glinkAccount?.username).toBe("kitze");
+      // Legitimate same-origin message from popup succeeds & refreshes status
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          source: fakePopup,
+          data: { type: "glink:oauth", ok: true },
+        }),
+      );
 
-    openSpy.mockRestore();
+      const result = await connectPromise;
+      expect(result).toEqual({ ok: true, error: undefined });
+      expect(fakePopup.close).toHaveBeenCalledTimes(1);
+      expect(statusFetchCount).toBe(1);
+      expect(store.getSnapshot().status?.glinkAccount?.username).toBe("kitze");
+    } finally {
+      globalThis.BroadcastChannel = originalBC;
+      openSpy.mockRestore();
+    }
   });
 });

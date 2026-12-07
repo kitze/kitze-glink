@@ -1,3 +1,4 @@
+import { isAllowedRemoteUrl } from "./embed.js";
 import {
   GlinkApiError,
   type GlinkChangelogsResponse,
@@ -119,6 +120,8 @@ export interface GlinkEmbedUrlQuery {
   theme?: GlinkEmbedTheme;
   backgroundColor?: string;
   authenticated?: boolean;
+  /** Compatibility alias for `authenticated`. */
+  mintSession?: boolean;
   activationId?: string;
   signal?: AbortSignal;
 }
@@ -140,7 +143,7 @@ export interface GlinkClient {
   createRequest(input: GlinkCreateRequestInput): Promise<GlinkCreatedRequest>;
   getRequest(
     id: string,
-    options?: { markRead?: boolean; signal?: AbortSignal },
+    options?: { signal?: AbortSignal },
   ): Promise<GlinkThread>;
   markRequestRead(id: string): Promise<GlinkOkResponse>;
   markRequestUnread(id: string): Promise<GlinkOkResponse>;
@@ -237,8 +240,13 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     } = {},
   ): Promise<T> {
     const fetchFn = resolveFetch();
+    // Always include a non-safelisted header ("X-Requested-With": "glink") so
+    // state-changing requests cannot be forged as CORS simple requests (e.g.
+    // cross-site <form method="post">). Host BFFs should require this header
+    // alongside SameSite / CSRF protections.
     const headers: Record<string, string> = {
       Accept: "application/json",
+      "X-Requested-With": "glink",
       ...defaultHeaders,
       ...init.headers,
     };
@@ -302,8 +310,8 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     },
 
     markChangelogsUnread(ids) {
-      return requestJson<GlinkOkCountResponse>("/changelogs/read", {
-        method: "DELETE",
+      return requestJson<GlinkOkCountResponse>("/changelogs/unread", {
+        method: "POST",
         body: { ids },
       });
     },
@@ -329,8 +337,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
 
     getRequest(id, opts) {
       const encodedId = encodeURIComponent(id);
-      const query = opts?.markRead ? "?markRead=1" : "";
-      return requestJson<GlinkThread>(`/requests/${encodedId}${query}`, {
+      return requestJson<GlinkThread>(`/requests/${encodedId}`, {
         signal: opts?.signal,
       });
     },
@@ -344,8 +351,8 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
 
     markRequestUnread(id) {
       return requestJson<GlinkOkResponse>(
-        `/requests/${encodeURIComponent(id)}/read`,
-        { method: "DELETE" },
+        `/requests/${encodeURIComponent(id)}/unread`,
+        { method: "POST" },
       );
     },
 
@@ -399,11 +406,20 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
 
       opts.onProgress?.(0.2);
 
+      if (!isAllowedRemoteUrl(init.uploadUrl)) {
+        throw new GlinkApiError(
+          `Invalid presigned upload URL "${init.uploadUrl}". Only https:// (or localhost http://) URLs are allowed.`,
+          0,
+          "INVALID_UPLOAD_URL",
+        );
+      }
+
       // Direct PUT of raw bytes to presigned object-storage URL:
       // NEVER send API keys or host-app cookies to S3/R2!
       const fetchFn = resolveFetch();
       const putRes = await fetchFn(init.uploadUrl, {
         method: "PUT",
+        credentials: "omit",
         headers: {
           "Content-Type": fileType,
         },
@@ -490,7 +506,11 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
       if (query.versionTo) params.set("versionTo", query.versionTo);
       if (query.theme) params.set("theme", query.theme);
       if (query.backgroundColor) params.set("backgroundColor", query.backgroundColor);
-      if (query.authenticated) params.set("authenticated", "1");
+      const shouldAuth = query.authenticated ?? query.mintSession ?? false;
+      params.set("authenticated", shouldAuth ? "1" : "0");
+      if (query.mintSession !== undefined) {
+        params.set("mintSession", query.mintSession ? "1" : "0");
+      }
       if (query.activationId) params.set("activationId", query.activationId);
       return requestJson<GlinkEmbedUrlResponse>(
         `/embed-url?${params.toString()}`,

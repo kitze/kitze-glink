@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { isGlinkVideoMime } from "../core/client.js";
+import { isSafeMediaOrLinkUrl } from "../core/embed.js";
 import {
   useGlink,
   useGlinkAccount,
   useGlinkBell,
   useGlinkChangelogs,
   useGlinkRequests,
+  useGlinkStatus,
   type GlinkThemeMode,
 } from "./context.js";
+import { useDialogFocus } from "./focus.js";
 import { GlinkClaimModal } from "./GlinkClaimModal.js";
 import { GlinkReportDialog } from "./GlinkReportDialog.js";
 import { GlinkThreadView } from "./GlinkThreadView.js";
@@ -54,7 +57,13 @@ export function GlinkNotificationBell({
   buttonClassName,
   popoverClassName,
 }: GlinkNotificationBellProps) {
-  const { theme: providerTheme } = useGlink();
+  const { theme: providerTheme, autoFetch } = useGlink();
+  const {
+    status,
+    loading: statusLoading,
+    error: statusError,
+    refresh: refreshStatus,
+  } = useGlinkStatus();
   const { totalUnread, unreadChangelogs, unreadRequests, badgeText } =
     useGlinkBell();
   const {
@@ -108,13 +117,25 @@ export function GlinkNotificationBell({
   const [claimOpen, setClaimOpen] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const seenSentOnOpenRef = useRef(false);
+
+  const isDisabled = Boolean(status && !status.enabled);
+  const showReportButton = !status || status.canReport;
+
+  useDialogFocus(isOpen && !isDisabled, popoverRef, {
+    trapFocus: true,
+    returnFocusRef: triggerRef,
+    paused: internalReportOpen || claimOpen,
+  });
 
   // Close popover on outside click or Escape (unless a child modal is open)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isDisabled) return;
 
     const handlePointerDown = (e: MouseEvent) => {
       if (internalReportOpen || claimOpen) return;
@@ -138,16 +159,26 @@ export function GlinkNotificationBell({
     };
   }, [isOpen, internalReportOpen, claimOpen]);
 
-  // Reset seen-sent guard when closed
+  // Reset seen-sent guard, open thread view, and footer errors when closed
   useEffect(() => {
     if (!isOpen) {
       seenSentOnOpenRef.current = false;
+      setSelectedRequestId(null);
+      setAccountError(null);
     }
   }, [isOpen]);
 
-  // Fetch data and mark changelogs SEEN only (never READ!) when viewing What's new
+  // Fetch data and mark changelogs SEEN only (never READ!) when viewing What's new.
+  // Wait for status to confirm `enabled` before firing /changelogs, /requests, or seen mutations.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isDisabled) return;
+
+    if (!status) {
+      if (!autoFetch && !statusLoading && !statusError) {
+        void refreshStatus().catch(() => {});
+      }
+      return;
+    }
 
     if (tab === "changelogs") {
       if (!changelogsLoaded) {
@@ -174,6 +205,12 @@ export function GlinkNotificationBell({
     }
   }, [
     isOpen,
+    isDisabled,
+    status,
+    autoFetch,
+    statusLoading,
+    statusError,
+    refreshStatus,
     tab,
     changelogsLoaded,
     requestsLoaded,
@@ -193,8 +230,16 @@ export function GlinkNotificationBell({
 
   const handleConnect = async () => {
     setConnecting(true);
+    setAccountError(null);
     try {
-      await connect();
+      const res = await connect();
+      if (!res.ok && res.error) {
+        setAccountError(res.error);
+      }
+    } catch (err) {
+      setAccountError(
+        err instanceof Error ? err.message : "Failed to connect Glink account.",
+      );
     } finally {
       setConnecting(false);
     }
@@ -202,12 +247,23 @@ export function GlinkNotificationBell({
 
   const handleDisconnect = async () => {
     setDisconnecting(true);
+    setAccountError(null);
     try {
       await disconnect();
+    } catch (err) {
+      setAccountError(
+        err instanceof Error
+          ? err.message
+          : "Failed to disconnect Glink account.",
+      );
     } finally {
       setDisconnecting(false);
     }
   };
+
+  if (isDisabled) {
+    return null;
+  }
 
   return (
     <div
@@ -216,6 +272,7 @@ export function GlinkNotificationBell({
       data-glink-theme={resolvedTheme}
     >
       <button
+        ref={triggerRef}
         type="button"
         className={cn("glink-bell-trigger", buttonClassName)}
         onClick={() => setOpen(!isOpen)}
@@ -237,6 +294,8 @@ export function GlinkNotificationBell({
 
       {isOpen && (
         <div
+          ref={popoverRef}
+          tabIndex={-1}
           className={cn(
             "glink-popover",
             align === "left" ? "glink-popover-left" : "glink-popover-right",
@@ -283,14 +342,16 @@ export function GlinkNotificationBell({
               </button>
             </div>
 
-            <button
-              type="button"
-              className="glink-btn glink-btn-secondary glink-btn-xs"
-              onClick={handleOpenReport}
-            >
-              <PlusIcon size={13} />
-              Report
-            </button>
+            {showReportButton && (
+              <button
+                type="button"
+                className="glink-btn glink-btn-secondary glink-btn-xs"
+                onClick={handleOpenReport}
+              >
+                <PlusIcon size={13} />
+                Report
+              </button>
+            )}
           </div>
 
           <div className="glink-popover-body">
@@ -368,15 +429,22 @@ export function GlinkNotificationBell({
                           </button>
                         </div>
 
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="glink-changelog-title"
-                        >
-                          <span>{item.title}</span>
-                          <ExternalLinkIcon size={12} />
-                        </a>
+                        {isSafeMediaOrLinkUrl(item.url) ? (
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            referrerPolicy="no-referrer"
+                            className="glink-changelog-title"
+                          >
+                            <span>{item.title}</span>
+                            <ExternalLinkIcon size={12} />
+                          </a>
+                        ) : (
+                          <span className="glink-changelog-title">
+                            <span>{item.title}</span>
+                          </span>
+                        )}
 
                         {item.changes.length > 0 && (
                           <ul className="glink-change-items">
@@ -405,30 +473,37 @@ export function GlinkNotificationBell({
                                   )}
                                   {entry.content}
                                 </p>
-                                {entry.media && entry.media.length > 0 && (
-                                  <div className="glink-media-grid">
-                                    {entry.media.map((m, idx) =>
-                                      isGlinkVideoMime(m.mimeType) ? (
-                                        <video
-                                          key={`${entry.id}-${idx}`}
-                                          src={m.url}
-                                          controls
-                                          playsInline
-                                          preload="metadata"
-                                          className="glink-media-video"
-                                        />
-                                      ) : (
-                                        <img
-                                          key={`${entry.id}-${idx}`}
-                                          src={m.url}
-                                          alt=""
-                                          className="glink-media-img"
-                                          loading="lazy"
-                                        />
-                                      ),
-                                    )}
-                                  </div>
-                                )}
+                                {entry.media && entry.media.length > 0 && (() => {
+                                  const safeMedia = entry.media.filter((m) =>
+                                    isSafeMediaOrLinkUrl(m.url),
+                                  );
+                                  if (safeMedia.length === 0) return null;
+                                  return (
+                                    <div className="glink-media-grid">
+                                      {safeMedia.map((m, idx) =>
+                                        isGlinkVideoMime(m.mimeType) ? (
+                                          <video
+                                            key={`${entry.id}-${idx}`}
+                                            src={m.url}
+                                            controls
+                                            playsInline
+                                            preload="metadata"
+                                            className="glink-media-video"
+                                          />
+                                        ) : (
+                                          <img
+                                            key={`${entry.id}-${idx}`}
+                                            src={m.url}
+                                            alt=""
+                                            referrerPolicy="no-referrer"
+                                            className="glink-media-img"
+                                            loading="lazy"
+                                          />
+                                        ),
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             ))}
                           </div>
@@ -546,73 +621,80 @@ export function GlinkNotificationBell({
             )}
           </div>
 
-          <div className="glink-popover-footer">
-            {glinkAccount ? (
-              <>
-                <span className="glink-account-label" title={glinkAccount.email}>
-                  Connected as{" "}
-                  <strong>
-                    {glinkAccount.username
-                      ? `@${glinkAccount.username}`
-                      : glinkAccount.email}
-                  </strong>
-                </span>
-                <div className="glink-account-actions">
-                  <button
-                    type="button"
-                    className="glink-link-btn"
-                    onClick={() => setClaimOpen(true)}
+          <div className="glink-popover-footer-wrap">
+            <div className="glink-popover-footer">
+              {glinkAccount ? (
+                <>
+                  <span className="glink-account-label" title={glinkAccount.email}>
+                    Connected as{" "}
+                    <strong>
+                      {glinkAccount.username
+                        ? `@${glinkAccount.username}`
+                        : glinkAccount.email}
+                    </strong>
+                  </span>
+                  <div className="glink-account-actions">
+                    <button
+                      type="button"
+                      className="glink-link-btn"
+                      onClick={() => setClaimOpen(true)}
+                    >
+                      Claim requests
+                    </button>
+                    <span className="glink-dot-sep">·</span>
+                    <button
+                      type="button"
+                      className="glink-link-btn"
+                      onClick={handleDisconnect}
+                      disabled={disconnecting}
+                    >
+                      {disconnecting ? "Disconnecting…" : "Disconnect"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span
+                    className="glink-account-label"
+                    title={reportingEmail ?? undefined}
                   >
-                    Claim requests
-                  </button>
-                  <span className="glink-dot-sep">·</span>
-                  <button
-                    type="button"
-                    className="glink-link-btn"
-                    onClick={handleDisconnect}
-                    disabled={disconnecting}
-                  >
-                    {disconnecting ? "Disconnecting…" : "Disconnect"}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <span
-                  className="glink-account-label"
-                  title={reportingEmail ?? undefined}
-                >
-                  {reportingEmail ? (
-                    <>
-                      Reporting as <strong>{reportingEmail}</strong>
-                    </>
-                  ) : (
-                    "Glink account"
-                  )}
-                </span>
-                <div className="glink-account-actions">
-                  <button
-                    type="button"
-                    className="glink-link-btn"
-                    onClick={handleConnect}
-                    disabled={connecting}
-                  >
-                    {connecting ? "Connecting…" : "Sign in with Glink"}
-                  </button>
-                  {reportingEmail && (
-                    <>
-                      <span className="glink-dot-sep">·</span>
-                      <button
-                        type="button"
-                        className="glink-link-btn"
-                        onClick={() => setClaimOpen(true)}
-                      >
-                        Claim on Glink
-                      </button>
-                    </>
-                  )}
-                </div>
-              </>
+                    {reportingEmail ? (
+                      <>
+                        Reporting as <strong>{reportingEmail}</strong>
+                      </>
+                    ) : (
+                      "Glink account"
+                    )}
+                  </span>
+                  <div className="glink-account-actions">
+                    <button
+                      type="button"
+                      className="glink-link-btn"
+                      onClick={handleConnect}
+                      disabled={connecting}
+                    >
+                      {connecting ? "Connecting…" : "Sign in with Glink"}
+                    </button>
+                    {reportingEmail && (
+                      <>
+                        <span className="glink-dot-sep">·</span>
+                        <button
+                          type="button"
+                          className="glink-link-btn"
+                          onClick={() => setClaimOpen(true)}
+                        >
+                          Claim on Glink
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+            {accountError && (
+              <div className="glink-footer-error" role="alert">
+                {accountError}
+              </div>
             )}
           </div>
         </div>

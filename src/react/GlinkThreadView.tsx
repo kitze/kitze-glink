@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { isGlinkVideoMime } from "../core/client.js";
+import { isSafeMediaOrLinkUrl } from "../core/embed.js";
 import type { GlinkAttachment } from "../core/types.js";
 import { useGlinkThread, useGlinkUpload } from "./context.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
@@ -24,10 +25,11 @@ export interface GlinkThreadViewProps {
 }
 
 function AttachmentGrid({ images }: { images: GlinkAttachment[] }) {
-  if (!images || images.length === 0) return null;
+  const safeImages = (images ?? []).filter((att) => isSafeMediaOrLinkUrl(att.url));
+  if (safeImages.length === 0) return null;
   return (
     <div className="glink-media-grid">
-      {images.map((att) =>
+      {safeImages.map((att) =>
         isGlinkVideoMime(att.mimeType) ? (
           <video
             key={att.id}
@@ -43,11 +45,13 @@ function AttachmentGrid({ images }: { images: GlinkAttachment[] }) {
             href={att.url}
             target="_blank"
             rel="noopener noreferrer"
+            referrerPolicy="no-referrer"
             className="glink-media-link"
           >
             <img
               src={att.url}
               alt={att.fileName ?? "Attachment"}
+              referrerPolicy="no-referrer"
               className="glink-media-img"
               loading="lazy"
             />

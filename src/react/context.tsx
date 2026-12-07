@@ -30,6 +30,7 @@ export type GlinkThemeMode = "light" | "dark" | "auto";
 interface GlinkContextValue {
   store: GlinkStore;
   theme: GlinkThemeMode;
+  autoFetch: boolean;
 }
 
 const GlinkContext = createContext<GlinkContextValue | null>(null);
@@ -101,8 +102,8 @@ export function GlinkProvider({
   }, [store, autoFetch, pollIntervalMs, externalStore]);
 
   const value = useMemo<GlinkContextValue>(
-    () => ({ store, theme }),
-    [store, theme],
+    () => ({ store, theme, autoFetch }),
+    [store, theme, autoFetch],
   );
 
   return (
@@ -127,8 +128,9 @@ export function useGlink(): {
   client: GlinkClient;
   snapshot: GlinkSnapshot;
   theme: GlinkThemeMode;
+  autoFetch: boolean;
 } {
-  const { store, theme } = useGlinkContext();
+  const { store, theme, autoFetch } = useGlinkContext();
   const snapshot = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
@@ -139,6 +141,7 @@ export function useGlink(): {
     client: store.client,
     snapshot,
     theme,
+    autoFetch,
   };
 }
 
@@ -351,7 +354,7 @@ export function useGlinkUpload() {
       if (list.length === 0) return [];
       setError(null);
 
-      const proof = emailProof ?? snapshot.emailProof ?? undefined;
+      const proof = emailProof ?? store.getValidEmailProof() ?? undefined;
 
       const results = await Promise.all(
         list.map(async (file) => {
@@ -502,12 +505,32 @@ export function useGlinkAccount() {
     [store],
   );
 
+  const checkEmailProofExpiry = useCallback(
+    () => store.checkEmailProofExpiry(),
+    [store],
+  );
+
+  const proofExpired = Boolean(
+    snapshot.emailProof &&
+      snapshot.emailProofExpiresAt !== null &&
+      Date.now() >= snapshot.emailProofExpiresAt,
+  );
+  const glinkAccount = snapshot.status?.glinkAccount ?? null;
+  const emailVerified = proofExpired
+    ? Boolean(glinkAccount)
+    : (snapshot.status?.emailVerified ?? false);
+  const canReport = proofExpired
+    ? Boolean(glinkAccount)
+    : (snapshot.status?.canReport ?? false);
+
   return {
-    glinkAccount: snapshot.status?.glinkAccount ?? null,
+    glinkAccount,
     reportingEmail: snapshot.status?.reportingEmail ?? null,
-    emailVerified: snapshot.status?.emailVerified ?? false,
-    canReport: snapshot.status?.canReport ?? false,
-    emailProof: snapshot.emailProof,
+    emailVerified,
+    canReport,
+    emailProof: proofExpired ? null : snapshot.emailProof,
+    emailProofExpiresAt: proofExpired ? null : snapshot.emailProofExpiresAt,
+    checkEmailProofExpiry,
     connect,
     disconnect,
     startVerify,

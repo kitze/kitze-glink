@@ -16,8 +16,11 @@ import {
   type GlinkThemeMode,
 } from "./context.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
+import { useDialogFocus } from "./focus.js";
 import { XIcon } from "./icons.js";
 import { cn, resolveCategoryId } from "./utils.js";
+
+const MAX_CONTENT_LENGTH = 50_000;
 
 const FALLBACK_CATEGORIES: GlinkCategory[] = [
   { id: "bug", name: "Bug" },
@@ -52,6 +55,7 @@ export function GlinkReportDialog({
     reportingEmail,
     emailVerified,
     emailProof,
+    checkEmailProofExpiry,
     startVerify,
     confirmVerify,
   } = useGlinkAccount();
@@ -92,22 +96,33 @@ export function GlinkReportDialog({
   const [resendCooldown, setResendCooldown] = useState(0);
   const [verifyError, setVerifyError] = useState<string | null>(null);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   const needsVerification = Boolean(
     status && !emailVerified && !glinkAccount,
   );
 
+  useDialogFocus(open, dialogRef, {
+    trapFocus: true,
+    initialFocusRef: titleInputRef,
+  });
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      clearUploads();
+      setChallengeId(null);
+      setOtpCode("");
+      setResendCooldown(0);
+      setVerifyError(null);
+      setError(null);
+      return;
+    }
+    checkEmailProofExpiry();
     setCategoryId(resolveCategoryId(categories, defaultCategory));
     setError(null);
     setVerifyError(null);
-    const id = setTimeout(() => {
-      titleInputRef.current?.focus();
-    }, 0);
-    return () => clearTimeout(id);
-  }, [open, defaultCategory, categories]);
+  }, [open, defaultCategory, categories, clearUploads, checkEmailProofExpiry]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -162,6 +177,7 @@ export function GlinkReportDialog({
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (needsVerification || submitting) return;
     const pastedFiles: File[] = [];
     if (e.clipboardData?.items) {
       for (const item of Array.from(e.clipboardData.items)) {
@@ -182,12 +198,21 @@ export function GlinkReportDialog({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (checkEmailProofExpiry()) return;
     if (needsVerification || submitting || uploading) return;
 
     const trimmedTitle = title.trim();
     const trimmedContent = content.trim();
     if (!trimmedTitle) {
       setError("Title is required.");
+      return;
+    }
+    if (!trimmedContent) {
+      setError("Details are required.");
+      return;
+    }
+    if (trimmedContent.length > MAX_CONTENT_LENGTH) {
+      setError(`Details must be ${MAX_CONTENT_LENGTH.toLocaleString()} characters or fewer.`);
       return;
     }
 
@@ -224,6 +249,8 @@ export function GlinkReportDialog({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className={cn("glink-dialog glink-report-dialog", className)}
         role="dialog"
         aria-modal="true"
@@ -353,6 +380,7 @@ export function GlinkReportDialog({
                 onChange={(e) => setContent(e.target.value)}
                 onPaste={handlePaste}
                 disabled={submitting}
+                required
               />
             </div>
 
@@ -392,7 +420,8 @@ export function GlinkReportDialog({
                   needsVerification ||
                   submitting ||
                   uploading ||
-                  !title.trim()
+                  !title.trim() ||
+                  !content.trim()
                 }
               >
                 {submitting

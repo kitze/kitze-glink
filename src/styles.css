@@ -265,16 +265,25 @@
   flex-direction: column;
 }
 
+.glink-popover-footer-wrap {
+  border-top: 1px solid var(--glink-border);
+  background: var(--glink-bg-subtle);
+}
+
 .glink-popover-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-top: 1px solid var(--glink-border);
-  background: var(--glink-bg-subtle);
   font-size: 11px;
   color: var(--glink-fg-muted);
+}
+
+.glink-footer-error {
+  padding: 0 12px 8px;
+  font-size: 11px;
+  color: var(--glink-danger);
 }
 
 .glink-account-label {

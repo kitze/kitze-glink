@@ -5,13 +5,16 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { buildGlinkEmbedUrl, extractOrigin } from "../core/embed.js";
+import {
+  buildGlinkEmbedUrl,
+  extractOrigin,
+  isAllowedRemoteUrl,
+} from "../core/embed.js";
 import type { GlinkEmbedKind, GlinkEmbedTheme } from "../core/types.js";
 import { useOptionalGlinkContext } from "./context.js";
 import { cn } from "./utils.js";
 
-const DEFAULT_SANDBOX =
-  "allow-scripts allow-same-origin allow-forms allow-popups";
+const DEFAULT_SANDBOX = "allow-scripts allow-forms allow-popups";
 
 export interface GlinkEmbedProps {
   kind: GlinkEmbedKind;
@@ -69,32 +72,59 @@ export function GlinkEmbed({
   onLoad,
   onError,
 }: GlinkEmbedProps) {
+  const safeMinHeight =
+    Number.isFinite(minHeight) && minHeight > 0 ? Math.round(minHeight) : 360;
+  const safeMaxHeight =
+    Number.isFinite(maxHeight) && maxHeight >= safeMinHeight
+      ? Math.round(maxHeight)
+      : safeMinHeight;
+
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const onResizeRef = useRef(onResize);
+  const onLoadRef = useRef(onLoad);
+  const onErrorRef = useRef(onError);
+  onResizeRef.current = onResize;
+  onLoadRef.current = onLoad;
+  onErrorRef.current = onError;
+
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [loadingUrl, setLoadingUrl] = useState(authenticated);
   const [iframeLoaded, setIframeLoaded] = useState(false);
-  const [height, setHeight] = useState<number>(minHeight);
+  const [height, setHeight] = useState<number>(safeMinHeight);
   const [error, setError] = useState<string | null>(null);
 
   const glinkCtx = useOptionalGlinkContext();
   const client = authenticated ? (glinkCtx?.store.client ?? null) : null;
 
-  const directUrl = useMemo(() => {
-    if (authenticated) return null;
-    if (!username || !projectSlug) return null;
-    return buildGlinkEmbedUrl({
-      baseUrl,
-      username,
-      projectSlug,
-      kind,
-      slug,
-      versionFrom,
-      versionTo,
-      theme,
-      backgroundColor,
-      token,
-      activationId,
-    });
+  const allowedOrigin = useMemo(
+    () => (isAllowedRemoteUrl(baseUrl) ? extractOrigin(baseUrl) : null),
+    [baseUrl],
+  );
+
+  const directResult = useMemo<{ url: string | null; error: Error | null }>(() => {
+    if (authenticated) return { url: null, error: null };
+    if (!username || !projectSlug) return { url: null, error: null };
+    try {
+      const url = buildGlinkEmbedUrl({
+        baseUrl,
+        username,
+        projectSlug,
+        kind,
+        slug,
+        versionFrom,
+        versionTo,
+        theme,
+        backgroundColor,
+        token,
+        activationId,
+      });
+      return { url, error: null };
+    } catch (err) {
+      return {
+        url: null,
+        error: err instanceof Error ? err : new Error("Invalid embed URL."),
+      };
+    }
   }, [
     authenticated,
     baseUrl,
@@ -112,9 +142,27 @@ export function GlinkEmbed({
 
   useEffect(() => {
     if (!authenticated) {
-      setResolvedUrl(directUrl);
+      if (directResult.error) {
+        setResolvedUrl(null);
+        setError(directResult.error.message);
+        setLoadingUrl(false);
+        onErrorRef.current?.(directResult.error);
+        return;
+      }
+      setResolvedUrl(directResult.url);
       setLoadingUrl(false);
       setError(null);
+      return;
+    }
+
+    if (!allowedOrigin) {
+      const e = new Error(
+        `Invalid Glink embed baseUrl "${baseUrl}". Only https:// (or localhost http://) URLs are allowed.`,
+      );
+      setResolvedUrl(null);
+      setError(e.message);
+      setLoadingUrl(false);
+      onErrorRef.current?.(e);
       return;
     }
 
@@ -122,9 +170,10 @@ export function GlinkEmbed({
       const e = new Error(
         "<GlinkEmbed authenticated /> must be rendered inside a <GlinkProvider>.",
       );
+      setResolvedUrl(null);
       setError(e.message);
       setLoadingUrl(false);
-      onError?.(e);
+      onErrorRef.current?.(e);
       return;
     }
     const controller = new AbortController();
@@ -144,22 +193,44 @@ export function GlinkEmbed({
         signal: controller.signal,
       })
       .then((res) => {
-        setResolvedUrl(res.url);
+        if (controller.signal.aborted) return;
+        const candidateUrl = res?.url;
+        const candidateOrigin =
+          typeof candidateUrl === "string" && isAllowedRemoteUrl(candidateUrl)
+            ? extractOrigin(candidateUrl)
+            : null;
+
+        if (!candidateOrigin || candidateOrigin !== allowedOrigin) {
+          const e = new Error(
+            "Rejected untrusted embed URL returned by server.",
+          );
+          setResolvedUrl(null);
+          setError(e.message);
+          setLoadingUrl(false);
+          onErrorRef.current?.(e);
+          return;
+        }
+
+        setResolvedUrl(candidateUrl);
         setLoadingUrl(false);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
         const e =
           err instanceof Error ? err : new Error("Failed to load embed URL.");
+        setResolvedUrl(null);
         setError(e.message);
         setLoadingUrl(false);
-        onError?.(e);
+        onErrorRef.current?.(e);
       });
 
     return () => controller.abort();
   }, [
     authenticated,
-    directUrl,
+    baseUrl,
+    allowedOrigin,
+    directResult.url,
+    directResult.error,
     client,
     kind,
     slug,
@@ -168,12 +239,23 @@ export function GlinkEmbed({
     theme,
     backgroundColor,
     activationId,
-    onError,
   ]);
 
+  // Reset iframe loaded state whenever the resolved URL changes
+  useEffect(() => {
+    setIframeLoaded(false);
+  }, [resolvedUrl]);
+
+  // Keep height clamped if minHeight/maxHeight props change
+  useEffect(() => {
+    setHeight((prev) =>
+      Math.min(safeMaxHeight, Math.max(safeMinHeight, prev)),
+    );
+  }, [safeMinHeight, safeMaxHeight]);
+
   const expectedOrigin = useMemo(
-    () => extractOrigin(resolvedUrl ?? baseUrl),
-    [resolvedUrl, baseUrl],
+    () => (resolvedUrl ? extractOrigin(resolvedUrl) : allowedOrigin),
+    [resolvedUrl, allowedOrigin],
   );
 
   useEffect(() => {
@@ -181,10 +263,8 @@ export function GlinkEmbed({
 
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== expectedOrigin) return;
-      if (
-        iframeRef.current?.contentWindow &&
-        event.source !== iframeRef.current.contentWindow
-      ) {
+      const contentWindow = iframeRef.current?.contentWindow;
+      if (!contentWindow || event.source !== contentWindow) {
         return;
       }
 
@@ -193,22 +273,22 @@ export function GlinkEmbed({
       const payload = data as { type?: unknown; height?: unknown };
 
       if (
-        (payload.type === "glink:resize" || payload.type === "resize") &&
+        payload.type === "glink:resize" &&
         typeof payload.height === "number" &&
         Number.isFinite(payload.height)
       ) {
         const clamped = Math.min(
-          maxHeight,
-          Math.max(minHeight, Math.round(payload.height)),
+          safeMaxHeight,
+          Math.max(safeMinHeight, Math.round(payload.height)),
         );
         setHeight(clamped);
-        onResize?.(clamped);
+        onResizeRef.current?.(clamped);
       }
     };
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [autoResize, expectedOrigin, minHeight, maxHeight, onResize]);
+  }, [autoResize, expectedOrigin, safeMinHeight, safeMaxHeight]);
 
   const iframeTitle = title ?? `Glink ${kind}`;
 
@@ -223,7 +303,7 @@ export function GlinkEmbed({
   return (
     <div
       className={cn("glink-embed-frame", className)}
-      style={{ minHeight, ...style }}
+      style={{ minHeight: safeMinHeight, ...style }}
     >
       {(loadingUrl || !iframeLoaded) && (
         <div className="glink-embed-loading" aria-live="polite">
@@ -237,6 +317,7 @@ export function GlinkEmbed({
           src={resolvedUrl}
           title={iframeTitle}
           sandbox={sandbox}
+          referrerPolicy="no-referrer"
           className={cn(
             "glink-embed-iframe",
             !iframeLoaded && "glink-embed-iframe-hidden",
@@ -244,7 +325,7 @@ export function GlinkEmbed({
           style={{ height }}
           onLoad={() => {
             setIframeLoaded(true);
-            onLoad?.();
+            onLoadRef.current?.();
           }}
         />
       )}
