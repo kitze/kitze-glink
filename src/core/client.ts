@@ -1,0 +1,503 @@
+import {
+  GlinkApiError,
+  type GlinkChangelogsResponse,
+  type GlinkClaimConfirmResult,
+  type GlinkClaimHandoff,
+  type GlinkClaimPreview,
+  type GlinkCloseReopenResponse,
+  type GlinkComment,
+  type GlinkCreatedRequest,
+  type GlinkCreateRequestInput,
+  type GlinkEmbedKind,
+  type GlinkEmbedTheme,
+  type GlinkEmbedUrlResponse,
+  type GlinkOkCountResponse,
+  type GlinkOkResponse,
+  type GlinkRequestsResponse,
+  type GlinkRequestStatusFilter,
+  type GlinkStatus,
+  type GlinkThread,
+  type GlinkUploadedFile,
+  type GlinkUploadInitResponse,
+  type GlinkVerifyConfirm,
+  type GlinkVerifyStart,
+} from "./types.js";
+
+export const GLINK_ALLOWED_IMAGE_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+] as const;
+
+export const GLINK_ALLOWED_VIDEO_TYPES = [
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+] as const;
+
+export const GLINK_ALLOWED_UPLOAD_TYPES = [
+  ...GLINK_ALLOWED_IMAGE_TYPES,
+  ...GLINK_ALLOWED_VIDEO_TYPES,
+] as const;
+
+export const GLINK_MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
+export const GLINK_MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MiB
+
+const IMAGE_TYPE_SET = new Set<string>(GLINK_ALLOWED_IMAGE_TYPES);
+const VIDEO_TYPE_SET = new Set<string>(GLINK_ALLOWED_VIDEO_TYPES);
+
+export function isGlinkImageMime(mimeType: string): boolean {
+  return IMAGE_TYPE_SET.has(mimeType.toLowerCase());
+}
+
+export function isGlinkVideoMime(mimeType: string): boolean {
+  return VIDEO_TYPE_SET.has(mimeType.toLowerCase());
+}
+
+export function validateGlinkUploadFile(file: {
+  name?: string;
+  type: string;
+  size: number;
+}): void {
+  const mime = (file.type || "").toLowerCase();
+  const isImage = IMAGE_TYPE_SET.has(mime);
+  const isVideo = VIDEO_TYPE_SET.has(mime);
+
+  if (!isImage && !isVideo) {
+    throw new GlinkApiError(
+      `Unsupported file type "${file.type || "unknown"}". Allowed: PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, MOV.`,
+      400,
+      "INVALID_FILE_TYPE",
+    );
+  }
+
+  if (file.size <= 0) {
+    throw new GlinkApiError("File is empty.", 400, "EMPTY_FILE");
+  }
+
+  if (isImage && file.size > GLINK_MAX_IMAGE_BYTES) {
+    throw new GlinkApiError(
+      `Image exceeds 10 MiB limit (${(file.size / (1024 * 1024)).toFixed(1)} MiB).`,
+      400,
+      "FILE_TOO_LARGE",
+    );
+  }
+
+  if (isVideo && file.size > GLINK_MAX_VIDEO_BYTES) {
+    throw new GlinkApiError(
+      `Video exceeds 100 MiB limit (${(file.size / (1024 * 1024)).toFixed(1)} MiB).`,
+      400,
+      "FILE_TOO_LARGE",
+    );
+  }
+}
+
+export interface GlinkClientOptions {
+  /** Host app BFF base URL. @default "/api/glink" */
+  baseUrl?: string;
+  /** Custom fetch implementation (useful for SSR or tests). */
+  fetchImpl?: typeof fetch;
+  /** Fetch credentials mode for BFF calls. @default "include" */
+  credentials?: RequestCredentials;
+  /** Optional extra headers sent to the host BFF (never sent to presigned PUT URLs). */
+  headers?: Record<string, string>;
+}
+
+export interface GlinkUploadFileOptions {
+  onProgress?: (progress: number) => void;
+  emailProof?: string;
+  signal?: AbortSignal;
+}
+
+export interface GlinkEmbedUrlQuery {
+  kind: GlinkEmbedKind;
+  slug?: string;
+  versionFrom?: string;
+  versionTo?: string;
+  theme?: GlinkEmbedTheme;
+  backgroundColor?: string;
+  authenticated?: boolean;
+  activationId?: string;
+  signal?: AbortSignal;
+}
+
+export interface GlinkClient {
+  readonly baseUrl: string;
+  getStatus(signal?: AbortSignal): Promise<GlinkStatus>;
+  getChangelogs(options?: {
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<GlinkChangelogsResponse>;
+  markChangelogsSeen(ids?: string[]): Promise<GlinkOkCountResponse>;
+  markChangelogsRead(ids?: string[]): Promise<GlinkOkCountResponse>;
+  markChangelogsUnread(ids: string[]): Promise<GlinkOkCountResponse>;
+  getRequests(options?: {
+    status?: GlinkRequestStatusFilter;
+    signal?: AbortSignal;
+  }): Promise<GlinkRequestsResponse>;
+  createRequest(input: GlinkCreateRequestInput): Promise<GlinkCreatedRequest>;
+  getRequest(
+    id: string,
+    options?: { markRead?: boolean; signal?: AbortSignal },
+  ): Promise<GlinkThread>;
+  markRequestRead(id: string): Promise<GlinkOkResponse>;
+  markRequestUnread(id: string): Promise<GlinkOkResponse>;
+  addComment(
+    requestId: string,
+    input: { text: string; imageIds?: string[] },
+  ): Promise<GlinkComment>;
+  closeRequest(id: string): Promise<GlinkCloseReopenResponse>;
+  reopenRequest(id: string): Promise<GlinkCloseReopenResponse>;
+  createUpload(input: {
+    fileName: string;
+    fileType: string;
+    fileSize: number;
+    emailProof?: string;
+    signal?: AbortSignal;
+  }): Promise<GlinkUploadInitResponse>;
+  uploadFile(
+    file: File,
+    options?: GlinkUploadFileOptions,
+  ): Promise<GlinkUploadedFile>;
+  startVerify(): Promise<GlinkVerifyStart>;
+  confirmVerify(input: {
+    challengeId: string;
+    code: string;
+  }): Promise<GlinkVerifyConfirm>;
+  getAccountConnectUrl(options?: {
+    popup?: boolean;
+    returnTo?: string;
+  }): string;
+  disconnectAccount(): Promise<GlinkOkResponse>;
+  startClaimHandoff(): Promise<GlinkClaimHandoff>;
+  previewClaim(handoffToken: string): Promise<GlinkClaimPreview>;
+  confirmClaim(input: {
+    handoffToken: string;
+    requestIds: string[];
+    dismissIds?: string[];
+  }): Promise<GlinkClaimConfirmResult>;
+  getEmbedUrl(query: GlinkEmbedUrlQuery): Promise<GlinkEmbedUrlResponse>;
+}
+
+async function parseErrorResponse(res: Response): Promise<GlinkApiError> {
+  let body: unknown = null;
+  let message = `Request failed with status ${res.status}`;
+  let code: string | undefined;
+
+  try {
+    const contentType = res.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      body = await res.json();
+      if (body && typeof body === "object") {
+        const record = body as Record<string, unknown>;
+        if (typeof record.error === "string" && record.error.trim()) {
+          message = record.error;
+        } else if (typeof record.message === "string" && record.message.trim()) {
+          message = record.message;
+        }
+        if (typeof record.code === "string" && record.code.trim()) {
+          code = record.code;
+        }
+      }
+    } else {
+      const text = await res.text();
+      if (text.trim()) {
+        message = text.trim().slice(0, 300);
+      }
+    }
+  } catch {
+    // Keep fallback status message
+  }
+
+  return new GlinkApiError(message, res.status, code, body);
+}
+
+export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient {
+  const baseUrl = (options.baseUrl ?? "/api/glink").replace(/\/+$/, "");
+  const credentials = options.credentials ?? "include";
+  const defaultHeaders = options.headers ?? {};
+
+  const resolveFetch = (): typeof fetch => {
+    const fn = options.fetchImpl ?? globalThis.fetch;
+    if (typeof fn !== "function") {
+      throw new GlinkApiError("fetch implementation is not available.", 0, "NO_FETCH");
+    }
+    return fn;
+  };
+
+  async function requestJson<T>(
+    path: string,
+    init: {
+      method?: string;
+      body?: unknown;
+      signal?: AbortSignal;
+      headers?: Record<string, string>;
+    } = {},
+  ): Promise<T> {
+    const fetchFn = resolveFetch();
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      ...defaultHeaders,
+      ...init.headers,
+    };
+
+    let serializedBody: string | undefined;
+    if (init.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(init.body);
+    }
+
+    const res = await fetchFn(`${baseUrl}${path}`, {
+      method: init.method ?? "GET",
+      credentials,
+      headers,
+      body: serializedBody,
+      signal: init.signal,
+    });
+
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+
+    if (res.status === 204) {
+      return undefined as T;
+    }
+
+    return (await res.json()) as T;
+  }
+
+  const client: GlinkClient = {
+    baseUrl,
+
+    getStatus(signal) {
+      return requestJson<GlinkStatus>("/status", { signal });
+    },
+
+    getChangelogs(opts) {
+      const params = new URLSearchParams();
+      if (opts?.limit !== undefined) {
+        params.set("limit", String(opts.limit));
+      }
+      const query = params.toString();
+      return requestJson<GlinkChangelogsResponse>(
+        query ? `/changelogs?${query}` : "/changelogs",
+        { signal: opts?.signal },
+      );
+    },
+
+    markChangelogsSeen(ids) {
+      return requestJson<GlinkOkCountResponse>("/changelogs/seen", {
+        method: "POST",
+        body: ids ? { ids } : {},
+      });
+    },
+
+    markChangelogsRead(ids) {
+      return requestJson<GlinkOkCountResponse>("/changelogs/read", {
+        method: "POST",
+        body: ids ? { ids } : {},
+      });
+    },
+
+    markChangelogsUnread(ids) {
+      return requestJson<GlinkOkCountResponse>("/changelogs/read", {
+        method: "DELETE",
+        body: { ids },
+      });
+    },
+
+    getRequests(opts) {
+      const params = new URLSearchParams();
+      if (opts?.status) {
+        params.set("status", opts.status);
+      }
+      const query = params.toString();
+      return requestJson<GlinkRequestsResponse>(
+        query ? `/requests?${query}` : "/requests",
+        { signal: opts?.signal },
+      );
+    },
+
+    createRequest(input) {
+      return requestJson<GlinkCreatedRequest>("/requests", {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    getRequest(id, opts) {
+      const encodedId = encodeURIComponent(id);
+      const query = opts?.markRead ? "?markRead=1" : "";
+      return requestJson<GlinkThread>(`/requests/${encodedId}${query}`, {
+        signal: opts?.signal,
+      });
+    },
+
+    markRequestRead(id) {
+      return requestJson<GlinkOkResponse>(
+        `/requests/${encodeURIComponent(id)}/read`,
+        { method: "POST" },
+      );
+    },
+
+    markRequestUnread(id) {
+      return requestJson<GlinkOkResponse>(
+        `/requests/${encodeURIComponent(id)}/read`,
+        { method: "DELETE" },
+      );
+    },
+
+    addComment(requestId, input) {
+      return requestJson<GlinkComment>(
+        `/requests/${encodeURIComponent(requestId)}/comments`,
+        {
+          method: "POST",
+          body: input,
+        },
+      );
+    },
+
+    closeRequest(id) {
+      return requestJson<GlinkCloseReopenResponse>(
+        `/requests/${encodeURIComponent(id)}/close`,
+        { method: "POST" },
+      );
+    },
+
+    reopenRequest(id) {
+      return requestJson<GlinkCloseReopenResponse>(
+        `/requests/${encodeURIComponent(id)}/reopen`,
+        { method: "POST" },
+      );
+    },
+
+    createUpload(input) {
+      const { signal, ...payload } = input;
+      return requestJson<GlinkUploadInitResponse>("/uploads", {
+        method: "POST",
+        body: payload,
+        signal,
+      });
+    },
+
+    async uploadFile(file, opts = {}) {
+      validateGlinkUploadFile(file);
+      opts.onProgress?.(0);
+
+      const fileName = file.name || `upload-${Date.now()}`;
+      const fileType = file.type;
+
+      const init = await client.createUpload({
+        fileName,
+        fileType,
+        fileSize: file.size,
+        emailProof: opts.emailProof,
+        signal: opts.signal,
+      });
+
+      opts.onProgress?.(0.2);
+
+      // Direct PUT of raw bytes to presigned object-storage URL:
+      // NEVER send API keys or host-app cookies to S3/R2!
+      const fetchFn = resolveFetch();
+      const putRes = await fetchFn(init.uploadUrl, {
+        method: "PUT",
+        headers: {
+          "Content-Type": fileType,
+        },
+        body: file,
+        signal: opts.signal,
+      });
+
+      if (!putRes.ok) {
+        throw await parseErrorResponse(putRes);
+      }
+
+      opts.onProgress?.(1);
+
+      return {
+        imageId: init.imageId,
+        publicUrl: init.publicUrl,
+        fileName,
+        fileType,
+      };
+    },
+
+    startVerify() {
+      return requestJson<GlinkVerifyStart>("/verify/start", {
+        method: "POST",
+      });
+    },
+
+    confirmVerify(input) {
+      return requestJson<GlinkVerifyConfirm>("/verify/confirm", {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    getAccountConnectUrl(opts = {}) {
+      const params = new URLSearchParams();
+      if (opts.popup) {
+        params.set("popup", "1");
+      }
+      if (opts.returnTo) {
+        params.set("returnTo", opts.returnTo);
+      }
+      const query = params.toString();
+      return query
+        ? `${baseUrl}/account/connect?${query}`
+        : `${baseUrl}/account/connect`;
+    },
+
+    disconnectAccount() {
+      return requestJson<GlinkOkResponse>("/account", {
+        method: "DELETE",
+      });
+    },
+
+    startClaimHandoff() {
+      return requestJson<GlinkClaimHandoff>("/account/claim-handoff", {
+        method: "POST",
+      });
+    },
+
+    previewClaim(handoffToken) {
+      return requestJson<GlinkClaimPreview>("/account/claim/preview", {
+        method: "POST",
+        body: { handoffToken },
+      });
+    },
+
+    confirmClaim(input) {
+      return requestJson<GlinkClaimConfirmResult>("/account/claim/confirm", {
+        method: "POST",
+        body: {
+          handoffToken: input.handoffToken,
+          requestIds: input.requestIds,
+          dismissIds: input.dismissIds ?? [],
+        },
+      });
+    },
+
+    getEmbedUrl(query) {
+      const params = new URLSearchParams();
+      params.set("kind", query.kind);
+      if (query.slug) params.set("slug", query.slug);
+      if (query.versionFrom) params.set("versionFrom", query.versionFrom);
+      if (query.versionTo) params.set("versionTo", query.versionTo);
+      if (query.theme) params.set("theme", query.theme);
+      if (query.backgroundColor) params.set("backgroundColor", query.backgroundColor);
+      if (query.authenticated) params.set("authenticated", "1");
+      if (query.activationId) params.set("activationId", query.activationId);
+      return requestJson<GlinkEmbedUrlResponse>(
+        `/embed-url?${params.toString()}`,
+        { signal: query.signal },
+      );
+    },
+  };
+
+  return client;
+}

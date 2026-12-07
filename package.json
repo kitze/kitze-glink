@@ -1,0 +1,87 @@
+{
+  "name": "@kitze/glink",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript core client, observable store, and React 19 UI kit for Glink changelogs, Spotlight bug reporting, media attachments, OAuth 2.0 + PKCE account linking, 2-way claim handshakes, and themed embeds.",
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "author": "Kitze <kristijan.mkd@gmail.com> (https://kitze.io)",
+  "homepage": "https://github.com/kitze/kitze-glink#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kitze/kitze-glink.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kitze/kitze-glink/issues"
+  },
+  "keywords": [
+    "glink",
+    "changelog",
+    "bug-reporter",
+    "feedback",
+    "notifications",
+    "react",
+    "react-19",
+    "typescript",
+    "kitze"
+  ],
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    },
+    "./styles.css": "./dist/styles.css"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "react": ">=19",
+    "react-dom": ">=19"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsup && node -e \"require('fs').copyFileSync('src/styles.css', 'dist/styles.css')\"",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "jsdom": "^26.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}
