@@ -826,4 +826,63 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
       openSpy.mockRestore();
     }
   });
+
+  it("sets redirect: manual and rejects 3xx / opaqueredirect on BFF and presigned PUT requests (H1)", async () => {
+    const redirects: Array<RequestRedirect | undefined> = [];
+    const fetch302: typeof fetch = async (_input, init) => {
+      redirects.push(init?.redirect);
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "https://evil.example/steal" },
+      });
+    };
+
+    const client302 = createGlinkClient({ fetchImpl: fetch302 });
+    await expect(client302.getStatus()).rejects.toMatchObject({
+      code: "REDIRECT_REJECTED",
+      status: 302,
+    });
+    expect(redirects).toEqual(["manual"]);
+
+    // opaqueredirect response
+    const fetchOpaque: typeof fetch = async (_input, init) => {
+      expect(init?.redirect).toBe("manual");
+      return {
+        type: "opaqueredirect",
+        status: 0,
+        ok: false,
+      } as unknown as Response;
+    };
+    const clientOpaque = createGlinkClient({ fetchImpl: fetchOpaque });
+    await expect(clientOpaque.getStatus()).rejects.toMatchObject({
+      code: "REDIRECT_REJECTED",
+      status: 0,
+    });
+
+    // Presigned PUT redirect rejection
+    const putRedirects: Array<RequestRedirect | undefined> = [];
+    const fetchPutRedirect: typeof fetch = async (input, init) => {
+      putRedirects.push(init?.redirect);
+      if (String(input).endsWith("/uploads")) {
+        return jsonResponse({
+          imageId: "img_redir",
+          uploadUrl: "https://r2.example.com/presigned/img_redir",
+          publicUrl: "https://glink.so/api/images/img_redir",
+        });
+      }
+      return new Response(null, {
+        status: 307,
+        headers: { Location: "https://evil.example/upload" },
+      });
+    };
+    const uploadClient = createGlinkClient({ fetchImpl: fetchPutRedirect });
+    const file = new File([new Uint8Array([1, 2, 3])], "snap.png", {
+      type: "image/png",
+    });
+    await expect(uploadClient.uploadFile(file)).rejects.toMatchObject({
+      code: "REDIRECT_REJECTED",
+      status: 307,
+    });
+    expect(putRedirects).toEqual(["manual", "manual"]);
+  });
 });

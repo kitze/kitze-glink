@@ -14,6 +14,10 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function futureIso(ms = 600_000): string {
+  return new Date(Date.now() + ms).toISOString();
+}
+
 function makeStatus(overrides: Partial<GlinkStatus> = {}): GlinkStatus {
   return {
     enabled: true,
@@ -266,7 +270,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
           authorizeUrl:
             "https://glink.so/api/external/oauth/authorize?client_id=proj_1&state=st_1",
           pollToken: "ptok_secret_999",
-          expiresAt: "2026-12-08T10:10:00Z",
+          expiresAt: futureIso(),
         });
       }
       if (url.endsWith("/desktop/oauth/poll")) {
@@ -339,7 +343,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
       jsonResponse({
         authorizeUrl: "http://evil.attacker.example/oauth",
         pollToken: "ptok_bad",
-        expiresAt: "2026-12-08T10:10:00Z",
+        expiresAt: futureIso(),
       });
 
     const client = createDesktopGlinkClient({
@@ -366,7 +370,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
         return jsonResponse({
           authorizeUrl: "https://glink.so/api/external/oauth/authorize?state=f",
           pollToken: "ptok_fail",
-          expiresAt: "2026-12-08T10:10:00Z",
+          expiresAt: futureIso(),
         });
       }
       return jsonResponse({
@@ -399,7 +403,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
         return jsonResponse({
           authorizeUrl: "https://glink.so/api/external/oauth/authorize?state=a",
           pollToken: "ptok_abort",
-          expiresAt: "2026-12-08T10:10:00Z",
+          expiresAt: futureIso(),
         });
       }
       pendingPolls++;
@@ -452,7 +456,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
         return jsonResponse({
           authorizeUrl: "https://glink.so/api/external/oauth/authorize?s=1",
           pollToken: "ptok_store_1",
-          expiresAt: "2026-12-08T10:10:00Z",
+          expiresAt: futureIso(),
         });
       }
       if (url.endsWith("/desktop/oauth/poll")) {
@@ -497,5 +501,169 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
     expect(webStore.getSnapshot().needsDesktopAuth).toBe(false);
 
     windowOpenSpy.mockRestore();
+  });
+
+  it("validates baseUrl in createDesktopGlinkClient (M5)", () => {
+    expect(() =>
+      createDesktopGlinkClient({
+        baseUrl: "http://insecure.example.com/api/glink",
+        openExternalUrl: vi.fn(),
+      }),
+    ).toThrowError(expect.objectContaining({ code: "INVALID_BASE_URL" }));
+
+    expect(() =>
+      createDesktopGlinkClient({
+        baseUrl: "javascript:alert(1)",
+        openExternalUrl: vi.fn(),
+      }),
+    ).toThrowError(expect.objectContaining({ code: "INVALID_BASE_URL" }));
+
+    // Loopback http and https are allowed
+    expect(
+      createDesktopGlinkClient({
+        baseUrl: "http://localhost:3000/api/glink",
+        openExternalUrl: vi.fn(),
+      }).baseUrl,
+    ).toBe("http://localhost:3000/api/glink");
+    expect(
+      createDesktopGlinkClient({
+        baseUrl: "http://127.0.0.1:4321/api/glink/",
+        openExternalUrl: vi.fn(),
+      }).baseUrl,
+    ).toBe("http://127.0.0.1:4321/api/glink");
+  });
+
+  it("passes redirect: manual and rejects 3xx / opaqueredirect on desktop endpoints (H1)", async () => {
+    const fetch302: typeof fetch = async (_input, init) => {
+      expect(init?.redirect).toBe("manual");
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "https://evil.example/leak" },
+      });
+    };
+    const client = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      openExternalUrl: vi.fn(),
+      fetchImpl: fetch302,
+    });
+    await expect(client.startDesktopOAuth()).rejects.toMatchObject({
+      code: "REDIRECT_REJECTED",
+      status: 302,
+    });
+
+    const fetchOpaque: typeof fetch = async (_input, init) => {
+      expect(init?.redirect).toBe("manual");
+      return {
+        type: "opaqueredirect",
+        status: 0,
+        ok: false,
+      } as unknown as Response;
+    };
+    const opaqueClient = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      openExternalUrl: vi.fn(),
+      fetchImpl: fetchOpaque,
+    });
+    await expect(opaqueClient.startDesktopOAuth()).rejects.toMatchObject({
+      code: "REDIRECT_REJECTED",
+      status: 0,
+    });
+  });
+
+  it("signOutDesktop clears local token only on 2xx or 401 and keeps token on transient errors (M10)", async () => {
+    // 500 error -> keep token & rethrow
+    const storage500 = createMemoryTokenStorage("glk_desk_keep_me");
+    const client500 = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      tokenStorage: storage500,
+      openExternalUrl: vi.fn(),
+      fetchImpl: async () => jsonResponse({ error: "Server busy" }, 500),
+    });
+    await expect(client500.signOutDesktop()).rejects.toMatchObject({
+      status: 500,
+    });
+    expect(await storage500.get()).toBe("glk_desk_keep_me");
+
+    // Network error -> keep token & rethrow
+    const storageNet = createMemoryTokenStorage("glk_desk_keep_net");
+    const clientNet = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      tokenStorage: storageNet,
+      openExternalUrl: vi.fn(),
+      fetchImpl: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    await expect(clientNet.signOutDesktop()).rejects.toThrow("Failed to fetch");
+    expect(await storageNet.get()).toBe("glk_desk_keep_net");
+
+    // 401 error -> clear token & return { ok: true }
+    const storage401 = createMemoryTokenStorage("glk_desk_expired");
+    const client401 = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      tokenStorage: storage401,
+      openExternalUrl: vi.fn(),
+      fetchImpl: async () => jsonResponse({ error: "Expired" }, 401),
+    });
+    expect(await client401.signOutDesktop()).toEqual({ ok: true });
+    expect(await storage401.get()).toBeNull();
+
+    // 204 No Content -> clear token & return { ok: true }
+    const storage204 = createMemoryTokenStorage("glk_desk_204");
+    const client204 = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      tokenStorage: storage204,
+      openExternalUrl: vi.fn(),
+      fetchImpl: async () => new Response(null, { status: 204 }),
+    });
+    expect(await client204.signOutDesktop()).toEqual({ ok: true });
+    expect(await storage204.get()).toBeNull();
+  });
+
+  it("strips empty authorization header keys before merging glk_desk_ fallback token", async () => {
+    let capturedHeaders: Record<string, string> = {};
+    const client = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      headers: { authorization: "   " },
+      getAuthHeaders: () => ({ authorization: "" }),
+      tokenStorage: createMemoryTokenStorage("glk_desk_clean_1"),
+      openExternalUrl: vi.fn(),
+      fetchImpl: async (_input, init) => {
+        capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+        return jsonResponse(makeStatus());
+      },
+    });
+
+    await client.getStatus();
+    expect(capturedHeaders["Authorization"]).toBe("Bearer glk_desk_clean_1");
+    expect(capturedHeaders["authorization"]).toBeUndefined();
+  });
+
+  it("honors started.expiresAt when earlier than timeoutMs in connectAccountDesktop", async () => {
+    const client = createDesktopGlinkClient({
+      baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+      openExternalUrl: vi.fn(),
+      fetchImpl: async (input) => {
+        if (String(input).endsWith("/desktop/oauth/start")) {
+          return jsonResponse({
+            authorizeUrl: "https://glink.so/api/external/oauth/authorize?s=exp",
+            pollToken: "ptok_exp",
+            expiresAt: new Date(Date.now() + 30).toISOString(),
+          });
+        }
+        return jsonResponse({ status: "pending" });
+      },
+    });
+
+    const start = Date.now();
+    const res = await client.connectAccountDesktop({
+      pollIntervalMs: 10,
+      timeoutMs: 60_000,
+    });
+    const elapsed = Date.now() - start;
+
+    expect(res.ok).toBe(false);
+    expect(res.timedOut).toBe(true);
+    expect(elapsed).toBeLessThan(2_000);
   });
 });

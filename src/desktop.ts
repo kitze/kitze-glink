@@ -1,4 +1,5 @@
 import {
+  assertNoRedirect,
   createGlinkClient,
   parseGlinkErrorResponse,
   type GlinkClient,
@@ -197,6 +198,22 @@ export function createLocalStorageTokenStorage(
   };
 }
 
+function stripEmptyAuthorizationHeaders(
+  headers: Record<string, string>,
+): Record<string, string> {
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "authorization") {
+      if (typeof value === "string" && value.trim().length > 0) {
+        cleaned[key] = value;
+      }
+    } else {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned;
+}
+
 function hasAuthorizationHeader(headers: Record<string, string>): boolean {
   return Object.keys(headers).some(
     (key) =>
@@ -240,7 +257,14 @@ export function createDesktopGlinkClient(
   options: GlinkDesktopClientOptions,
 ): GlinkDesktopClient {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
-  const staticHeaders = options.headers ?? {};
+  if (!isAllowedRemoteUrl(baseUrl)) {
+    throw new GlinkApiError(
+      `Invalid Glink desktop baseUrl "${options.baseUrl}". Only https:// (or localhost http://) URLs are allowed.`,
+      0,
+      "INVALID_BASE_URL",
+    );
+  }
+  const staticHeaders = stripEmptyAuthorizationHeaders(options.headers ?? {});
   const tokenStorage = options.tokenStorage;
 
   const resolveFetch = (): typeof fetch => {
@@ -256,9 +280,9 @@ export function createDesktopGlinkClient(
   };
 
   async function resolveAuthHeaders(): Promise<Record<string, string>> {
-    const merged: Record<string, string> = options.getAuthHeaders
-      ? { ...(await options.getAuthHeaders()) }
-      : {};
+    const merged: Record<string, string> = stripEmptyAuthorizationHeaders(
+      options.getAuthHeaders ? await options.getAuthHeaders() : {},
+    );
 
     const alreadyHasAuth =
       hasAuthorizationHeader(merged) || hasAuthorizationHeader(staticHeaders);
@@ -304,10 +328,13 @@ export function createDesktopGlinkClient(
     const res = await fetchFn(`${baseUrl}${path}`, {
       method: init.method ?? "GET",
       credentials: "omit",
+      redirect: "manual",
       headers,
       body: serializedBody,
       signal: init.signal,
     });
+
+    assertNoRedirect(res);
 
     if (!res.ok) {
       throw await parseGlinkErrorResponse(res);
@@ -386,10 +413,10 @@ export function createDesktopGlinkClient(
           includeAuth,
         });
         await tokenStorage?.clear();
-        return res;
+        return res ?? { ok: true };
       } catch (err) {
-        await tokenStorage?.clear();
         if (err instanceof GlinkApiError && err.status === 401) {
+          await tokenStorage?.clear();
           return { ok: true };
         }
         throw err;
@@ -455,7 +482,14 @@ export function createDesktopGlinkClient(
 
       await options.openExternalUrl(started.authorizeUrl);
 
-      const deadline = Date.now() + timeoutMs;
+      const now = Date.now();
+      const parsedExpiresAt = started.expiresAt
+        ? Date.parse(started.expiresAt)
+        : Number.NaN;
+      const effectiveTimeoutMs = Number.isFinite(parsedExpiresAt)
+        ? Math.min(timeoutMs, parsedExpiresAt - now)
+        : timeoutMs;
+      const deadline = now + effectiveTimeoutMs;
 
       while (true) {
         if (signal?.aborted) {

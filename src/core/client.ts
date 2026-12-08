@@ -189,6 +189,19 @@ export interface GlinkClient {
   getEmbedUrl(query: GlinkEmbedUrlQuery): Promise<GlinkEmbedUrlResponse>;
 }
 
+export function assertNoRedirect(res: Response): void {
+  if (
+    res.type === "opaqueredirect" ||
+    (res.status >= 300 && res.status < 400)
+  ) {
+    throw new GlinkApiError(
+      "Unexpected redirect",
+      res.status || 0,
+      "REDIRECT_REJECTED",
+    );
+  }
+}
+
 export async function parseGlinkErrorResponse(res: Response): Promise<GlinkApiError> {
   let body: unknown = null;
   let message = `Request failed with status ${res.status}`;
@@ -269,10 +282,13 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     const res = await fetchFn(`${baseUrl}${path}`, {
       method: init.method ?? "GET",
       credentials,
+      redirect: "manual",
       headers,
       body: serializedBody,
       signal: init.signal,
     });
+
+    assertNoRedirect(res);
 
     if (!res.ok) {
       throw await parseGlinkErrorResponse(res);
@@ -429,12 +445,15 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
       const putRes = await fetchFn(init.uploadUrl, {
         method: "PUT",
         credentials: "omit",
+        redirect: "manual",
         headers: {
           "Content-Type": fileType,
         },
         body: file,
         signal: opts.signal,
       });
+
+      assertNoRedirect(putRes);
 
       if (!putRes.ok) {
         throw await parseGlinkErrorResponse(putRes);
