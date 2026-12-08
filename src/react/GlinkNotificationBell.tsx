@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isGlinkVideoMime } from "../core/client.js";
-import { isSafeMediaOrLinkUrl } from "../core/embed.js";
+import { isAllowedRemoteUrl, isSafeMediaOrLinkUrl } from "../core/embed.js";
 import {
   useGlink,
   useGlinkAccount,
@@ -12,6 +12,7 @@ import {
 } from "./context.js";
 import { useDialogFocus } from "./focus.js";
 import { GlinkClaimModal } from "./GlinkClaimModal.js";
+import { GlinkDesktopAuthPanel } from "./GlinkDesktopAuthPanel.js";
 import { GlinkReportDialog } from "./GlinkReportDialog.js";
 import { GlinkThreadView } from "./GlinkThreadView.js";
 import {
@@ -57,7 +58,12 @@ export function GlinkNotificationBell({
   buttonClassName,
   popoverClassName,
 }: GlinkNotificationBellProps) {
-  const { theme: providerTheme, autoFetch } = useGlink();
+  const {
+    theme: providerTheme,
+    autoFetch,
+    desktopMode,
+    openExternalUrl,
+  } = useGlink();
   const {
     status,
     loading: statusLoading,
@@ -89,8 +95,11 @@ export function GlinkNotificationBell({
   const {
     glinkAccount,
     reportingEmail,
+    needsDesktopAuth,
+    hasDesktopSession,
     connect,
     disconnect,
+    signOutDesktop,
   } = useGlinkAccount();
 
   const resolvedTheme = themeProp ?? providerTheme;
@@ -117,6 +126,7 @@ export function GlinkNotificationBell({
   const [claimOpen, setClaimOpen] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [signingOutDesktop, setSigningOutDesktop] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -125,7 +135,8 @@ export function GlinkNotificationBell({
   const seenSentOnOpenRef = useRef(false);
 
   const isDisabled = Boolean(status && !status.enabled);
-  const showReportButton = !status || status.canReport;
+  const showDesktopAuth = desktopMode && needsDesktopAuth;
+  const showReportButton = !showDesktopAuth && (!status || status.canReport);
 
   useDialogFocus(isOpen && !isDisabled, popoverRef, {
     trapFocus: true,
@@ -261,6 +272,21 @@ export function GlinkNotificationBell({
     }
   };
 
+  const handleSignOutDesktop = async () => {
+    setSigningOutDesktop(true);
+    setAccountError(null);
+    try {
+      await signOutDesktop();
+      setSelectedRequestId(null);
+    } catch (err) {
+      setAccountError(
+        err instanceof Error ? err.message : "Failed to sign out.",
+      );
+    } finally {
+      setSigningOutDesktop(false);
+    }
+  };
+
   if (isDisabled) {
     return null;
   }
@@ -355,7 +381,15 @@ export function GlinkNotificationBell({
           </div>
 
           <div className="glink-popover-body">
-            {tab === "changelogs" ? (
+            {showDesktopAuth ? (
+              <div className="glink-desktop-auth-pane">
+                <GlinkDesktopAuthPanel
+                  onAuthenticated={() => {
+                    seenSentOnOpenRef.current = false;
+                  }}
+                />
+              </div>
+            ) : tab === "changelogs" ? (
               <div className="glink-changelog-pane">
                 {unreadChangelogs > 0 && (
                   <div className="glink-pane-bar">
@@ -436,6 +470,16 @@ export function GlinkNotificationBell({
                             rel="noopener noreferrer"
                             referrerPolicy="no-referrer"
                             className="glink-changelog-title"
+                            onClick={
+                              openExternalUrl && isAllowedRemoteUrl(item.url)
+                                ? (e) => {
+                                    e.preventDefault();
+                                    void Promise.resolve(
+                                      openExternalUrl(item.url),
+                                    ).catch(() => {});
+                                  }
+                                : undefined
+                            }
                           >
                             <span>{item.title}</span>
                             <ExternalLinkIcon size={12} />
@@ -621,82 +665,110 @@ export function GlinkNotificationBell({
             )}
           </div>
 
-          <div className="glink-popover-footer-wrap">
-            <div className="glink-popover-footer">
-              {glinkAccount ? (
-                <>
-                  <span className="glink-account-label" title={glinkAccount.email}>
-                    Connected as{" "}
-                    <strong>
-                      {glinkAccount.username
-                        ? `@${glinkAccount.username}`
-                        : glinkAccount.email}
-                    </strong>
-                  </span>
-                  <div className="glink-account-actions">
-                    <button
-                      type="button"
-                      className="glink-link-btn"
-                      onClick={() => setClaimOpen(true)}
+          {!showDesktopAuth && (
+            <div className="glink-popover-footer-wrap">
+              <div className="glink-popover-footer">
+                {glinkAccount ? (
+                  <>
+                    <span className="glink-account-label" title={glinkAccount.email}>
+                      Connected as{" "}
+                      <strong>
+                        {glinkAccount.username
+                          ? `@${glinkAccount.username}`
+                          : glinkAccount.email}
+                      </strong>
+                    </span>
+                    <div className="glink-account-actions">
+                      <button
+                        type="button"
+                        className="glink-link-btn"
+                        onClick={() => setClaimOpen(true)}
+                      >
+                        Claim requests
+                      </button>
+                      <span className="glink-dot-sep">·</span>
+                      <button
+                        type="button"
+                        className="glink-link-btn"
+                        onClick={handleDisconnect}
+                        disabled={disconnecting}
+                      >
+                        {disconnecting ? "Disconnecting…" : "Disconnect"}
+                      </button>
+                      {desktopMode && hasDesktopSession && (
+                        <>
+                          <span className="glink-dot-sep">·</span>
+                          <button
+                            type="button"
+                            className="glink-link-btn"
+                            onClick={handleSignOutDesktop}
+                            disabled={signingOutDesktop}
+                          >
+                            {signingOutDesktop ? "Signing out…" : "Sign out"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      className="glink-account-label"
+                      title={reportingEmail ?? undefined}
                     >
-                      Claim requests
-                    </button>
-                    <span className="glink-dot-sep">·</span>
-                    <button
-                      type="button"
-                      className="glink-link-btn"
-                      onClick={handleDisconnect}
-                      disabled={disconnecting}
-                    >
-                      {disconnecting ? "Disconnecting…" : "Disconnect"}
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <span
-                    className="glink-account-label"
-                    title={reportingEmail ?? undefined}
-                  >
-                    {reportingEmail ? (
-                      <>
-                        Reporting as <strong>{reportingEmail}</strong>
-                      </>
-                    ) : (
-                      "Glink account"
-                    )}
-                  </span>
-                  <div className="glink-account-actions">
-                    <button
-                      type="button"
-                      className="glink-link-btn"
-                      onClick={handleConnect}
-                      disabled={connecting}
-                    >
-                      {connecting ? "Connecting…" : "Sign in with Glink"}
-                    </button>
-                    {reportingEmail && (
-                      <>
-                        <span className="glink-dot-sep">·</span>
-                        <button
-                          type="button"
-                          className="glink-link-btn"
-                          onClick={() => setClaimOpen(true)}
-                        >
-                          Claim on Glink
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </>
+                      {reportingEmail ? (
+                        <>
+                          Reporting as <strong>{reportingEmail}</strong>
+                        </>
+                      ) : (
+                        "Glink account"
+                      )}
+                    </span>
+                    <div className="glink-account-actions">
+                      <button
+                        type="button"
+                        className="glink-link-btn"
+                        onClick={handleConnect}
+                        disabled={connecting}
+                      >
+                        {connecting ? "Connecting…" : "Sign in with Glink"}
+                      </button>
+                      {reportingEmail && (
+                        <>
+                          <span className="glink-dot-sep">·</span>
+                          <button
+                            type="button"
+                            className="glink-link-btn"
+                            onClick={() => setClaimOpen(true)}
+                          >
+                            Claim on Glink
+                          </button>
+                        </>
+                      )}
+                      {desktopMode && hasDesktopSession && (
+                        <>
+                          <span className="glink-dot-sep">·</span>
+                          <button
+                            type="button"
+                            className="glink-link-btn"
+                            onClick={handleSignOutDesktop}
+                            disabled={signingOutDesktop}
+                          >
+                            {signingOutDesktop ? "Signing out…" : "Sign out"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+              {accountError && (
+                <div className="glink-footer-error" role="alert">
+                  {accountError}
+                </div>
               )}
             </div>
-            {accountError && (
-              <div className="glink-footer-error" role="alert">
-                {accountError}
-              </div>
-            )}
-          </div>
+          )}
         </div>
       )}
 

@@ -6,9 +6,9 @@ import {
   type KeyboardEvent,
 } from "react";
 import { isGlinkVideoMime } from "../core/client.js";
-import { isSafeMediaOrLinkUrl } from "../core/embed.js";
+import { isAllowedRemoteUrl, isSafeMediaOrLinkUrl } from "../core/embed.js";
 import type { GlinkAttachment } from "../core/types.js";
-import { useGlinkThread, useGlinkUpload } from "./context.js";
+import { useGlink, useGlinkThread, useGlinkUpload } from "./context.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
 import {
   ArrowLeftIcon,
@@ -24,7 +24,13 @@ export interface GlinkThreadViewProps {
   className?: string;
 }
 
-function AttachmentGrid({ images }: { images: GlinkAttachment[] }) {
+function AttachmentGrid({
+  images,
+  openExternalUrl,
+}: {
+  images: GlinkAttachment[];
+  openExternalUrl?: (url: string) => Promise<void> | void;
+}) {
   const safeImages = (images ?? []).filter((att) => isSafeMediaOrLinkUrl(att.url));
   if (safeImages.length === 0) return null;
   return (
@@ -47,6 +53,16 @@ function AttachmentGrid({ images }: { images: GlinkAttachment[] }) {
             rel="noopener noreferrer"
             referrerPolicy="no-referrer"
             className="glink-media-link"
+            onClick={
+              openExternalUrl && isAllowedRemoteUrl(att.url)
+                ? (e) => {
+                    e.preventDefault();
+                    void Promise.resolve(openExternalUrl(att.url)).catch(
+                      () => {},
+                    );
+                  }
+                : undefined
+            }
           >
             <img
               src={att.url}
@@ -67,6 +83,7 @@ export function GlinkThreadView({
   onBack,
   className,
 }: GlinkThreadViewProps) {
+  const { openExternalUrl } = useGlink();
   const {
     thread,
     loading,
@@ -321,7 +338,10 @@ export function GlinkThreadView({
           {thread.content && (
             <p className="glink-thread-content">{thread.content}</p>
           )}
-          <AttachmentGrid images={thread.images} />
+          <AttachmentGrid
+            images={thread.images}
+            openExternalUrl={openExternalUrl}
+          />
         </div>
 
         {timeline.length > 0 && (
@@ -354,7 +374,10 @@ export function GlinkThreadView({
                     </span>
                   </div>
                   <p className="glink-comment-text">{item.text}</p>
-                  <AttachmentGrid images={item.images} />
+                  <AttachmentGrid
+                    images={item.images}
+                    openExternalUrl={openExternalUrl}
+                  />
                 </div>
               ),
             )}

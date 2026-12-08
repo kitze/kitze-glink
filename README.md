@@ -153,10 +153,93 @@ const embedUrl = buildGlinkEmbedUrl({
 });
 ```
 
+## Desktop / Electron Integration (`@kitze/glink/desktop`)
+
+`@kitze/glink/desktop` is 100% framework-agnostic (zero React imports) and designed for Electron apps (`file://` / `app://` origins) talking to a Glink host BFF with zero API keys in the client binary:
+
+- Sends `credentials: "omit"` and `"X-Requested-With": "glink"` on every BFF request.
+- Merges host credentials from `getAuthHeaders()` and falls back to the persisted `glk_desk_` Bearer token from `tokenStorage` only if `Authorization` was not already set.
+- Replaces OAuth popups with RFC 8252 system-browser OAuth (`POST /desktop/oauth/start` → `openExternalUrl(authorizeUrl)` → `GET /desktop/oauth/poll` with `X-Glink-Poll-Token` header).
+- Routes external changelog and claim links through `openExternalUrl`.
+- Shows an inline 2-step email OTP panel inside `<GlinkReportDialog />` and `<GlinkNotificationBell />` only when an unlicensed desktop user receives `401`.
+
+### Electron Example: Mindy (ReleaseFlow License + Free Desktop OTP Fallback)
+
+```tsx
+import {
+  createDesktopGlinkClient,
+  type GlinkTokenStorage,
+} from "@kitze/glink/desktop";
+import {
+  GlinkProvider,
+  GlinkNotificationBell,
+  GlinkReportDialog,
+} from "@kitze/glink/react";
+import "@kitze/glink/styles.css";
+
+// Persist glk_desk_ tokens via Electron safeStorage in the main process
+const safeTokenStorage: GlinkTokenStorage = {
+  get: () => window.mindyBridge.getSecret("glink_desktop_token"),
+  set: (token) => window.mindyBridge.setSecret("glink_desktop_token", token),
+  clear: () => window.mindyBridge.deleteSecret("glink_desktop_token"),
+};
+
+const glinkClient = createDesktopGlinkClient({
+  baseUrl: "https://releaseflow.net/api/glink/kitze/mindy",
+  getAuthHeaders: async () => {
+    const license = await window.mindyBridge.getActiveLicense();
+    if (!license) return {};
+    return {
+      "X-ReleaseFlow-License-Key": license.key,
+      "X-ReleaseFlow-Activation-Id": license.activationId,
+    };
+  },
+  tokenStorage: safeTokenStorage,
+  deviceName: "Mindy Desktop",
+  deepLinkScheme: "mindy",
+  openExternalUrl: (url) => window.mindyBridge.openExternal(url),
+});
+
+export function MindyApp() {
+  return (
+    <GlinkProvider client={glinkClient}>
+      <GlinkNotificationBell />
+    </GlinkProvider>
+  );
+}
+```
+
+### Electron Example: Sizzy (Bearer Token Auth)
+
+```tsx
+import { createDesktopGlinkClient } from "@kitze/glink/desktop";
+import { GlinkProvider, GlinkNotificationBell } from "@kitze/glink/react";
+
+const glinkClient = createDesktopGlinkClient({
+  baseUrl: "https://portal.sizzy.co/api/glink",
+  getAuthHeaders: async () => {
+    const token = await window.sizzyBridge.getDesktopToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  },
+  deviceName: "Sizzy Desktop",
+  deepLinkScheme: "sizzy",
+  openExternalUrl: (url) => window.sizzyBridge.openExternal(url),
+});
+
+export function SizzyToolbar() {
+  return (
+    <GlinkProvider client={glinkClient}>
+      <GlinkNotificationBell />
+    </GlinkProvider>
+  );
+}
+```
+
 ## Exports
 
-- `@kitze/glink` — Core + React re-exports
+- `@kitze/glink` — Core + Desktop + React re-exports
 - `@kitze/glink/core` — `createGlinkClient`, `GlinkStore`, `createGlinkStore`, `buildGlinkEmbedUrl`, `validateGlinkUploadFile`, `GlinkApiError`, and full wire types (zero React dependency)
+- `@kitze/glink/desktop` — `createDesktopGlinkClient`, `isDesktopClient`, `createMemoryTokenStorage`, `createLocalStorageTokenStorage`, and desktop contract types (zero React dependency)
 - `@kitze/glink/react` — `GlinkProvider`, hooks (`useGlink`, `useGlinkStatus`, `useGlinkBell`, `useGlinkChangelogs`, `useGlinkRequests`, `useGlinkThread`, `useGlinkUpload`, `useGlinkAccount`), components (`GlinkNotificationBell`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`), and `createGlinkSpotlightCommands`
 - `@kitze/glink/styles.css` — Themeable stylesheet using `--glink-*` CSS custom properties
 

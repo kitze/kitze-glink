@@ -285,6 +285,43 @@ export interface GlinkOAuthPopupResult {
   ok: boolean;
   error?: string;
   closed?: boolean;
+  account?: GlinkAccountProfile;
+}
+
+export interface GlinkDesktopAuthStartInput {
+  email: string;
+  deviceName?: string;
+}
+
+export interface GlinkDesktopAuthConfirmInput {
+  challengeId: string;
+  email: string;
+  code: string;
+  deviceName?: string;
+}
+
+export interface GlinkDesktopAuthSession {
+  token: string;
+  expiresAt: string;
+  email: string;
+  ownerId: string;
+}
+
+export interface GlinkDesktopOAuthStartResponse {
+  authorizeUrl: string;
+  pollToken: string;
+  expiresAt: string;
+}
+
+export type GlinkDesktopOAuthPollResponse =
+  | { status: "pending" }
+  | { status: "completed"; account: GlinkAccountProfile }
+  | { status: "failed"; error: string };
+
+export interface GlinkTokenStorage {
+  get(): Promise<string | null> | string | null;
+  set(token: string): Promise<void> | void;
+  clear(): Promise<void> | void;
 }
 
 export class GlinkApiError extends Error {

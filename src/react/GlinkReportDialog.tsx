@@ -16,6 +16,7 @@ import {
   type GlinkThemeMode,
 } from "./context.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
+import { GlinkDesktopAuthPanel } from "./GlinkDesktopAuthPanel.js";
 import { useDialogFocus } from "./focus.js";
 import { XIcon } from "./icons.js";
 import { cn, resolveCategoryId } from "./utils.js";
@@ -47,14 +48,20 @@ export function GlinkReportDialog({
   theme: themeProp,
   className,
 }: GlinkReportDialogProps) {
-  const { theme: providerTheme } = useGlink();
-  const { status } = useGlinkStatus();
+  const { theme: providerTheme, desktopMode } = useGlink();
+  const {
+    status,
+    loading: statusLoading,
+    error: statusError,
+    refresh: refreshStatus,
+  } = useGlinkStatus();
   const { createRequest, submitting } = useGlinkRequests();
   const {
     glinkAccount,
     reportingEmail,
     emailVerified,
     emailProof,
+    needsDesktopAuth,
     checkEmailProofExpiry,
     startVerify,
     confirmVerify,
@@ -99,9 +106,10 @@ export function GlinkReportDialog({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
-  const needsVerification = Boolean(
-    status && !emailVerified && !glinkAccount,
-  );
+  const showDesktopAuth = desktopMode && needsDesktopAuth;
+  const needsVerification =
+    !showDesktopAuth && Boolean(status && !emailVerified && !glinkAccount);
+  const authBlocked = showDesktopAuth || needsVerification;
 
   useDialogFocus(open, dialogRef, {
     trapFocus: true,
@@ -122,7 +130,21 @@ export function GlinkReportDialog({
     setCategoryId(resolveCategoryId(categories, defaultCategory));
     setError(null);
     setVerifyError(null);
-  }, [open, defaultCategory, categories, clearUploads, checkEmailProofExpiry]);
+    if (desktopMode && !status && !statusLoading && !statusError) {
+      void refreshStatus().catch(() => {});
+    }
+  }, [
+    open,
+    defaultCategory,
+    categories,
+    clearUploads,
+    checkEmailProofExpiry,
+    desktopMode,
+    status,
+    statusLoading,
+    statusError,
+    refreshStatus,
+  ]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -177,7 +199,7 @@ export function GlinkReportDialog({
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (needsVerification || submitting) return;
+    if (authBlocked || submitting) return;
     const pastedFiles: File[] = [];
     if (e.clipboardData?.items) {
       for (const item of Array.from(e.clipboardData.items)) {
@@ -199,7 +221,7 @@ export function GlinkReportDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (checkEmailProofExpiry()) return;
-    if (needsVerification || submitting || uploading) return;
+    if (authBlocked || submitting || uploading) return;
 
     const trimmedTitle = title.trim();
     const trimmedContent = content.trim();
@@ -294,6 +316,14 @@ export function GlinkReportDialog({
 
         <form onSubmit={handleSubmit}>
           <div className="glink-dialog-body">
+            {showDesktopAuth && (
+              <GlinkDesktopAuthPanel
+                onAuthenticated={() => {
+                  setError(null);
+                }}
+              />
+            )}
+
             {needsVerification && (
               <div className="glink-verify-box" data-testid="glink-verify-step">
                 <div className="glink-verify-row">
@@ -388,7 +418,7 @@ export function GlinkReportDialog({
               uploads={uploads}
               onAddFiles={(files) => void uploadFiles(files)}
               onRemove={removeUpload}
-              disabled={submitting || needsVerification}
+              disabled={submitting || authBlocked}
             />
 
             {(error || uploadError) && (
@@ -417,7 +447,7 @@ export function GlinkReportDialog({
                 type="submit"
                 className="glink-btn glink-btn-primary"
                 disabled={
-                  needsVerification ||
+                  authBlocked ||
                   submitting ||
                   uploading ||
                   !title.trim() ||

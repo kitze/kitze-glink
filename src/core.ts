@@ -69,4 +69,10 @@ export {
   type GlinkOkCountResponse,
   type GlinkCloseReopenResponse,
   type GlinkOAuthPopupResult,
+  type GlinkDesktopAuthStartInput,
+  type GlinkDesktopAuthConfirmInput,
+  type GlinkDesktopAuthSession,
+  type GlinkDesktopOAuthStartResponse,
+  type GlinkDesktopOAuthPollResponse,
+  type GlinkTokenStorage,
 } from "./core/types.js";

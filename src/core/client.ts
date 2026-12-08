@@ -104,6 +104,11 @@ export interface GlinkClientOptions {
   credentials?: RequestCredentials;
   /** Optional extra headers sent to the host BFF (never sent to presigned PUT URLs). */
   headers?: Record<string, string>;
+  /**
+   * Optional sync/async header resolver merged into BFF calls
+   * (never sent to presigned object-storage PUT URLs).
+   */
+  getHeaders?: () => Promise<Record<string, string>> | Record<string, string>;
 }
 
 export interface GlinkUploadFileOptions {
@@ -184,7 +189,7 @@ export interface GlinkClient {
   getEmbedUrl(query: GlinkEmbedUrlQuery): Promise<GlinkEmbedUrlResponse>;
 }
 
-async function parseErrorResponse(res: Response): Promise<GlinkApiError> {
+export async function parseGlinkErrorResponse(res: Response): Promise<GlinkApiError> {
   let body: unknown = null;
   let message = `Request failed with status ${res.status}`;
   let code: string | undefined;
@@ -240,15 +245,19 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     } = {},
   ): Promise<T> {
     const fetchFn = resolveFetch();
+    const dynamicHeaders = options.getHeaders
+      ? await options.getHeaders()
+      : undefined;
     // Always include a non-safelisted header ("X-Requested-With": "glink") so
     // state-changing requests cannot be forged as CORS simple requests (e.g.
     // cross-site <form method="post">). Host BFFs should require this header
     // alongside SameSite / CSRF protections.
     const headers: Record<string, string> = {
       Accept: "application/json",
-      "X-Requested-With": "glink",
       ...defaultHeaders,
+      ...dynamicHeaders,
       ...init.headers,
+      "X-Requested-With": "glink",
     };
 
     let serializedBody: string | undefined;
@@ -266,7 +275,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     });
 
     if (!res.ok) {
-      throw await parseErrorResponse(res);
+      throw await parseGlinkErrorResponse(res);
     }
 
     if (res.status === 204) {
@@ -428,7 +437,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
       });
 
       if (!putRes.ok) {
-        throw await parseErrorResponse(putRes);
+        throw await parseGlinkErrorResponse(putRes);
       }
 
       opts.onProgress?.(1);

@@ -22,6 +22,7 @@ import {
 } from "../core/store.js";
 import type {
   GlinkCreateRequestInput,
+  GlinkDesktopAuthConfirmInput,
   GlinkRequestStatusFilter,
 } from "../core/types.js";
 
@@ -36,8 +37,14 @@ interface GlinkContextValue {
 const GlinkContext = createContext<GlinkContextValue | null>(null);
 
 export interface GlinkProviderProps extends GlinkClientOptions {
-  /** Optional external store instance (takes precedence over baseUrl/fetchImpl). */
+  /** Optional external store instance (takes precedence over client/baseUrl/fetchImpl). */
   store?: GlinkStore;
+  /** Optional pre-configured client instance (e.g. from `createDesktopGlinkClient`). */
+  client?: GlinkClient;
+  /** Explicitly enable/disable desktop mode. Auto-detected when using `createDesktopGlinkClient`. */
+  desktopMode?: boolean;
+  /** Optional external URL opener (e.g. Electron `shell.openExternal`). */
+  openExternalUrl?: (url: string) => Promise<void> | void;
   /** Polling interval in ms. Set 0 to disable. @default 60000 */
   pollIntervalMs?: number;
   /** Refresh status on window focus / visibility change. @default true */
@@ -51,10 +58,14 @@ export interface GlinkProviderProps extends GlinkClientOptions {
 
 export function GlinkProvider({
   store: externalStore,
+  client,
+  desktopMode,
+  openExternalUrl,
   baseUrl,
   fetchImpl,
   credentials,
   headers,
+  getHeaders,
   pollIntervalMs = 60_000,
   refreshOnFocus = true,
   autoFetch = true,
@@ -68,10 +79,14 @@ export function GlinkProvider({
       return externalStore;
     }
     const opts: GlinkStoreOptions = {
+      client,
+      desktopMode,
+      openExternalUrl,
       baseUrl,
       fetchImpl,
       credentials,
       headers,
+      getHeaders,
       pollIntervalMs,
       refreshOnFocus,
     };
@@ -80,10 +95,14 @@ export function GlinkProvider({
     return created;
   }, [
     externalStore,
+    client,
+    desktopMode,
+    openExternalUrl,
     baseUrl,
     fetchImpl,
     credentials,
     headers,
+    getHeaders,
     pollIntervalMs,
     refreshOnFocus,
   ]);
@@ -129,6 +148,8 @@ export function useGlink(): {
   snapshot: GlinkSnapshot;
   theme: GlinkThemeMode;
   autoFetch: boolean;
+  desktopMode: boolean;
+  openExternalUrl?: (url: string) => Promise<void> | void;
 } {
   const { store, theme, autoFetch } = useGlinkContext();
   const snapshot = useSyncExternalStore(
@@ -142,6 +163,8 @@ export function useGlink(): {
     snapshot,
     theme,
     autoFetch,
+    desktopMode: store.desktopMode,
+    openExternalUrl: store.openExternalUrl,
   };
 }
 
@@ -509,6 +532,16 @@ export function useGlinkAccount() {
     () => store.checkEmailProofExpiry(),
     [store],
   );
+  const startDesktopAuth = useCallback(
+    (email: string, deviceName?: string) =>
+      store.startDesktopAuth(email, deviceName),
+    [store],
+  );
+  const confirmDesktopAuth = useCallback(
+    (input: GlinkDesktopAuthConfirmInput) => store.confirmDesktopAuth(input),
+    [store],
+  );
+  const signOutDesktop = useCallback(() => store.signOutDesktop(), [store]);
 
   const proofExpired = Boolean(
     snapshot.emailProof &&
@@ -530,11 +563,17 @@ export function useGlinkAccount() {
     canReport,
     emailProof: proofExpired ? null : snapshot.emailProof,
     emailProofExpiresAt: proofExpired ? null : snapshot.emailProofExpiresAt,
+    desktopMode: store.desktopMode,
+    needsDesktopAuth: snapshot.needsDesktopAuth,
+    hasDesktopSession: snapshot.hasDesktopSession,
     checkEmailProofExpiry,
     connect,
     disconnect,
     startVerify,
     confirmVerify,
+    startDesktopAuth,
+    confirmDesktopAuth,
+    signOutDesktop,
     startClaimHandoff,
     previewClaim,
     confirmClaim,

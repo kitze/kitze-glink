@@ -28,7 +28,7 @@ export function GlinkClaimModal({
   className,
   onCompleted,
 }: GlinkClaimModalProps) {
-  const { store, theme: providerTheme } = useGlink();
+  const { store, theme: providerTheme, openExternalUrl } = useGlink();
   const {
     glinkAccount,
     connect,
@@ -411,6 +411,16 @@ export function GlinkClaimModal({
                     rel="noopener noreferrer"
                     referrerPolicy="no-referrer"
                     className="glink-btn glink-btn-secondary"
+                    onClick={
+                      openExternalUrl
+                        ? (e) => {
+                            e.preventDefault();
+                            void Promise.resolve(
+                              openExternalUrl(handoff.claimUrl),
+                            ).catch(() => {});
+                          }
+                        : undefined
+                    }
                   >
                     Claim on Glink
                     <ExternalLinkIcon size={13} />

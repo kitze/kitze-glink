@@ -4,6 +4,7 @@ export default defineConfig([
   {
     entry: {
       core: "src/core.ts",
+      desktop: "src/desktop.ts",
     },
     format: ["esm"],
     dts: true,

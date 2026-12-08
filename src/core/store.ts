@@ -1,3 +1,4 @@
+import type { GlinkDesktopClient } from "../desktop.js";
 import { createGlinkClient, type GlinkClient, type GlinkClientOptions } from "./client.js";
 import {
   GlinkApiError,
@@ -8,6 +9,8 @@ import {
   type GlinkComment,
   type GlinkCreatedRequest,
   type GlinkCreateRequestInput,
+  type GlinkDesktopAuthConfirmInput,
+  type GlinkDesktopAuthSession,
   type GlinkOAuthPopupResult,
   type GlinkRequestListItem,
   type GlinkRequestStatusFilter,
@@ -46,6 +49,8 @@ export interface GlinkSnapshot {
   threadsById: Record<string, GlinkThread>;
   emailProof: string | null;
   emailProofExpiresAt: number | null;
+  needsDesktopAuth: boolean;
+  hasDesktopSession: boolean;
   loading: GlinkLoadingState;
   errors: GlinkErrorState;
   lastSyncedAt: number | null;
@@ -60,12 +65,36 @@ export interface GlinkStoreOptions extends GlinkClientOptions {
   refreshOnFocus?: boolean;
   /** Minimum ms between automatic focus refreshes. @default 15000 */
   focusRefreshThrottleMs?: number;
+  /**
+   * Explicitly enable or disable desktop mode.
+   * Automatically `true` when `client` is created via `createDesktopGlinkClient`.
+   */
+  desktopMode?: boolean;
+  /**
+   * External URL opener (e.g. Electron `shell.openExternal`).
+   * Automatically inherited from `client.openExternalUrl` in desktop mode.
+   */
+  openExternalUrl?: (url: string) => Promise<void> | void;
 }
 
 export interface GlinkConnectPopupOptions {
   width?: number;
   height?: number;
   timeoutMs?: number;
+  pollIntervalMs?: number;
+  signal?: AbortSignal;
+  deepLinkScheme?: string;
+}
+
+function isDesktopCapableClient(client: unknown): client is GlinkDesktopClient {
+  if (!client || typeof client !== "object") return false;
+  const candidate = client as Partial<GlinkDesktopClient>;
+  return (
+    candidate.isDesktop === true ||
+    (typeof candidate.startDesktopAuth === "function" &&
+      typeof candidate.confirmDesktopAuth === "function" &&
+      typeof candidate.connectAccountDesktop === "function")
+  );
 }
 
 function toApiError(err: unknown): GlinkApiError {
@@ -121,6 +150,8 @@ function createInitialSnapshot(): GlinkSnapshot {
     threadsById: {},
     emailProof: null,
     emailProofExpiresAt: null,
+    needsDesktopAuth: false,
+    hasDesktopSession: false,
     loading: {
       status: false,
       changelogs: false,
@@ -142,6 +173,8 @@ const SERVER_SNAPSHOT: GlinkSnapshot = Object.freeze(createInitialSnapshot());
 
 export class GlinkStore {
   readonly client: GlinkClient;
+  readonly desktopMode: boolean;
+  readonly openExternalUrl?: (url: string) => Promise<void> | void;
 
   private snapshot: GlinkSnapshot = createInitialSnapshot();
   private readonly listeners = new Set<() => void>();
@@ -162,6 +195,12 @@ export class GlinkStore {
 
   constructor(options: GlinkStoreOptions = {}) {
     this.client = options.client ?? createGlinkClient(options);
+    const desktopClient = isDesktopCapableClient(this.client)
+      ? this.client
+      : null;
+    this.desktopMode = options.desktopMode ?? Boolean(desktopClient);
+    this.openExternalUrl =
+      options.openExternalUrl ?? desktopClient?.openExternalUrl;
     this.pollIntervalMs = options.pollIntervalMs ?? 60_000;
     this.refreshOnFocus = options.refreshOnFocus ?? true;
     this.focusRefreshThrottleMs = options.focusRefreshThrottleMs ?? 15_000;
@@ -301,6 +340,9 @@ export class GlinkStore {
 
     try {
       const status = await this.client.getStatus(signal);
+      const hasDesktopSession = isDesktopCapableClient(this.client)
+        ? await this.client.hasDesktopSession().catch(() => false)
+        : false;
       if (seq !== this.statusSeq) {
         return status;
       }
@@ -327,6 +369,8 @@ export class GlinkStore {
           status: effectiveStatus,
           emailProof: keepProof ? prev.emailProof : null,
           emailProofExpiresAt: keepProof ? prev.emailProofExpiresAt : null,
+          needsDesktopAuth: false,
+          hasDesktopSession,
           unreadChangelogsCount: effectiveStatus.unreadChangelogs,
           unseenChangelogsCount: effectiveStatus.unseenChangelogs,
           unreadRequestsCount: effectiveStatus.unreadRequests,
@@ -341,8 +385,11 @@ export class GlinkStore {
       if (seq !== this.statusSeq) {
         throw apiErr;
       }
+      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
       this.setSnapshot((prev) => ({
         ...prev,
+        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
+        hasDesktopSession: desktopUnauthorized ? false : prev.hasDesktopSession,
         loading: { ...prev.loading, status: false },
         errors: { ...prev.errors, status: apiErr },
       }));
@@ -393,8 +440,10 @@ export class GlinkStore {
       if (seq !== this.changelogsSeq) {
         throw apiErr;
       }
+      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
       this.setSnapshot((prev) => ({
         ...prev,
+        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
         loading: { ...prev.loading, changelogs: false },
         errors: { ...prev.errors, changelogs: apiErr },
       }));
@@ -728,8 +777,10 @@ export class GlinkStore {
       if (seq !== this.requestsSeq) {
         throw apiErr;
       }
+      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
       this.setSnapshot((prev) => ({
         ...prev,
+        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
         loading: { ...prev.loading, requests: false },
         errors: { ...prev.errors, requests: apiErr },
       }));
@@ -801,8 +852,10 @@ export class GlinkStore {
       if (seq !== this.threadSeq) {
         throw apiErr;
       }
+      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
       this.setSnapshot((prev) => ({
         ...prev,
+        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
         loading: { ...prev.loading, thread: false },
         errors: { ...prev.errors, thread: apiErr },
       }));
@@ -1130,11 +1183,17 @@ export class GlinkStore {
 
       return created;
     } catch (err) {
+      const apiErr = toApiError(err);
+      const desktopUnauthorized =
+        this.desktopMode &&
+        apiErr.status === 401 &&
+        apiErr.code !== "EMAIL_PROOF_EXPIRED";
       this.setSnapshot((prev) => ({
         ...prev,
+        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
         loading: { ...prev.loading, submitting: false },
       }));
-      throw toApiError(err);
+      throw apiErr;
     }
   }
 
@@ -1213,11 +1272,17 @@ export class GlinkStore {
 
       return comment;
     } catch (err) {
+      const apiErr = toApiError(err);
+      const desktopUnauthorized =
+        this.desktopMode &&
+        apiErr.status === 401 &&
+        apiErr.code !== "EMAIL_PROOF_EXPIRED";
       this.setSnapshot((prev) => ({
         ...prev,
+        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
         loading: { ...prev.loading, submitting: false },
       }));
-      throw toApiError(err);
+      throw apiErr;
     }
   }
 
@@ -1335,17 +1400,127 @@ export class GlinkStore {
     return res;
   }
 
+  async startDesktopAuth(
+    email: string,
+    deviceName?: string,
+  ): Promise<GlinkVerifyStart> {
+    if (!isDesktopCapableClient(this.client)) {
+      throw new GlinkApiError(
+        "Desktop authentication requires a desktop client.",
+        0,
+        "NOT_DESKTOP_CLIENT",
+      );
+    }
+    return this.client.startDesktopAuth(email, deviceName);
+  }
+
+  async confirmDesktopAuth(
+    input: GlinkDesktopAuthConfirmInput,
+  ): Promise<GlinkDesktopAuthSession> {
+    if (!isDesktopCapableClient(this.client)) {
+      throw new GlinkApiError(
+        "Desktop authentication requires a desktop client.",
+        0,
+        "NOT_DESKTOP_CLIENT",
+      );
+    }
+    const session = await this.client.confirmDesktopAuth(input);
+    const shouldRefreshChangelogs = Boolean(
+      this.snapshot.changelogsLoaded || this.snapshot.errors.changelogs,
+    );
+    const shouldRefreshRequests = Boolean(
+      this.snapshot.requestsLoaded || this.snapshot.errors.requests,
+    );
+
+    this.setSnapshot((prev) => ({
+      ...prev,
+      needsDesktopAuth: false,
+      hasDesktopSession: true,
+      errors: {
+        status: null,
+        changelogs: null,
+        requests: null,
+        thread: null,
+      },
+    }));
+
+    await Promise.allSettled([
+      this.fetchStatus(),
+      shouldRefreshChangelogs ? this.fetchChangelogs() : Promise.resolve(),
+      shouldRefreshRequests ? this.fetchRequests() : Promise.resolve(),
+    ]);
+
+    return session;
+  }
+
+  async signOutDesktop(): Promise<void> {
+    if (!isDesktopCapableClient(this.client)) {
+      throw new GlinkApiError(
+        "Desktop sign-out requires a desktop client.",
+        0,
+        "NOT_DESKTOP_CLIENT",
+      );
+    }
+    await this.client.signOutDesktop();
+    if (this.emailProofTimer !== null) {
+      clearTimeout(this.emailProofTimer);
+      this.emailProofTimer = null;
+    }
+    this.setSnapshot((prev) => ({
+      ...prev,
+      status: null,
+      changelogs: [],
+      changelogsLoaded: false,
+      unseenChangelogsCount: 0,
+      unreadChangelogsCount: 0,
+      requests: [],
+      requestsLoaded: false,
+      unreadRequestsCount: 0,
+      activeThreadId: null,
+      activeThread: null,
+      threadsById: {},
+      emailProof: null,
+      emailProofExpiresAt: null,
+      hasDesktopSession: false,
+      errors: {
+        status: null,
+        changelogs: null,
+        requests: null,
+        thread: null,
+      },
+    }));
+    await this.fetchStatus().catch(() => {});
+  }
+
+  private async connectAccountViaDesktop(
+    desktopClient: GlinkDesktopClient,
+    options: GlinkConnectPopupOptions,
+  ): Promise<GlinkOAuthPopupResult> {
+    const result = await desktopClient.connectAccountDesktop({
+      pollIntervalMs: options.pollIntervalMs,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      deepLinkScheme: options.deepLinkScheme,
+    });
+    if (result.ok) {
+      await this.fetchStatus().catch(() => {});
+    }
+    return result;
+  }
+
   /**
-   * Opens the Glink OAuth 2.0 + PKCE connect flow in a centered popup window.
-   * When `BroadcastChannel` is available, opens with `noopener,noreferrer` so
-   * reverse tabnabbing via `window.opener` is impossible and receives completion
-   * over `BroadcastChannel("glink:oauth")`. When falling back to `postMessage`,
-   * strictly validates both `event.origin === window.location.origin` and
-   * `event.source === popup`.
+   * Opens the Glink OAuth 2.0 + PKCE connect flow.
+   * In desktop mode, launches the system browser via `connectAccountDesktop` and polls.
+   * In web mode, opens a centered popup window using `BroadcastChannel("glink:oauth")`
+   * (with `noopener,noreferrer`) or strict same-origin + source-verified `postMessage`.
    */
   connectAccount(
     options: GlinkConnectPopupOptions = {},
   ): Promise<GlinkOAuthPopupResult> {
+    if (this.desktopMode && isDesktopCapableClient(this.client)) {
+      return this.connectAccountViaDesktop(this.client, options);
+    }
+
     if (typeof window === "undefined") {
       return Promise.resolve({
         ok: false,

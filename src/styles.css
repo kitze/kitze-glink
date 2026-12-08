@@ -940,6 +940,16 @@
   padding: 6px 8px;
 }
 
+.glink-desktop-auth-pane {
+  padding: 12px;
+}
+
+.glink-desktop-email-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
 .glink-field-error {
   font-size: 11.5px;
   color: var(--glink-danger);
