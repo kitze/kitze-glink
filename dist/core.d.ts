@@ -3,7 +3,7 @@ export { v as GLINK_ALLOWED_IMAGE_TYPES, w as GLINK_ALLOWED_UPLOAD_TYPES, x as G
 
 /**
  * Strictly validates a release channel, app, username, or project slug token.
- * Must match `^[A-Za-z0-9._-]{1,64}$` and cannot be `.` or `..`.
+ * Must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
  */
 declare function validateGlinkScopeToken(value: string, label: string): string;
 /**
@@ -32,6 +32,7 @@ declare function buildGlinkEmbedUrl(options: GlinkEmbedOptions): string;
 declare const buildEmbedUrl: typeof buildGlinkEmbedUrl;
 declare function extractOrigin(url: string): string | null;
 
+type GlinkWidgetCrossOrigin = "" | "anonymous" | "use-credentials";
 interface GlinkWidgetOptions {
     username: string;
     /** Glink project slug (`data-project`). */
@@ -40,6 +41,17 @@ interface GlinkWidgetOptions {
     projectSlug?: string;
     /** Glink origin hosting `/widget.js`. @default "https://glink.so" */
     baseUrl?: string;
+    /**
+     * Allow loading `widget.js` from an arbitrary `https://` origin outside the
+     * default allowlist (`glink.so`, `*.glink.so`, and loopback dev hosts
+     * `127.0.0.1` / `localhost` / `[::1]`).
+     * @default false
+     */
+    allowCustomOrigin?: boolean;
+    /** Optional Subresource Integrity (SRI) hash passed to `<script integrity="...">`. */
+    integrity?: string;
+    /** Optional CORS setting passed to `<script crossorigin="...">`. */
+    crossOrigin?: GlinkWidgetCrossOrigin;
     /** Optional release channel slug (`data-channel`). */
     channel?: string;
     /** Optional product/app slug scope (`data-app`). */
@@ -247,4 +259,4 @@ declare class GlinkStore {
 }
 declare function createGlinkStore(options?: GlinkStoreOptions): GlinkStore;
 
-export { GlinkApiError, GlinkChangelog, GlinkClaimConfirmResult, GlinkClaimHandoff, GlinkClaimPreview, GlinkClient, GlinkClientOptions, GlinkComment, type GlinkConnectPopupOptions, GlinkCreateRequestInput, GlinkCreatedRequest, GlinkDesktopAuthConfirmInput, GlinkDesktopAuthSession, GlinkEmbedOptions, type GlinkErrorState, GlinkListChangelogsOptions, type GlinkLoadingState, type GlinkMountWidgetOptions, type GlinkMountedWidget, GlinkOAuthPopupResult, GlinkRequestListItem, GlinkRequestStatusFilter, type GlinkSnapshot, GlinkStatus, GlinkStore, type GlinkStoreOptions, GlinkThread, GlinkVerifyConfirm, GlinkVerifyStart, GlinkVisibilityMode, type GlinkWidgetOptions, buildEmbedUrl, buildGlinkEmbedUrl, buildWidgetScriptTag, createGlinkStore, extractOrigin, isAllowedRemoteUrl, isSafeMediaOrLinkUrl, mountGlinkWidget, validateGlinkScopeToken, validateGlinkVisibilityMode };
+export { GlinkApiError, GlinkChangelog, GlinkClaimConfirmResult, GlinkClaimHandoff, GlinkClaimPreview, GlinkClient, GlinkClientOptions, GlinkComment, type GlinkConnectPopupOptions, GlinkCreateRequestInput, GlinkCreatedRequest, GlinkDesktopAuthConfirmInput, GlinkDesktopAuthSession, GlinkEmbedOptions, type GlinkErrorState, GlinkListChangelogsOptions, type GlinkLoadingState, type GlinkMountWidgetOptions, type GlinkMountedWidget, GlinkOAuthPopupResult, GlinkRequestListItem, GlinkRequestStatusFilter, type GlinkSnapshot, GlinkStatus, GlinkStore, type GlinkStoreOptions, GlinkThread, GlinkVerifyConfirm, GlinkVerifyStart, GlinkVisibilityMode, type GlinkWidgetCrossOrigin, type GlinkWidgetOptions, buildEmbedUrl, buildGlinkEmbedUrl, buildWidgetScriptTag, createGlinkStore, extractOrigin, isAllowedRemoteUrl, isSafeMediaOrLinkUrl, mountGlinkWidget, validateGlinkScopeToken, validateGlinkVisibilityMode };

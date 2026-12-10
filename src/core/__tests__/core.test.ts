@@ -1105,4 +1105,150 @@ describe("Release channels, widget embed params & widget.js helpers (v0.2.0)", (
     expect(container.contains(mounted.script)).toBe(false);
     container.remove();
   });
+
+  it("enforces default widget baseUrl origin allowlist unless allowCustomOrigin is true, and passes integrity/crossOrigin", () => {
+    // Allowed defaults: glink.so, *.glink.so, loopback hosts
+    expect(
+      buildWidgetScriptTag({
+        baseUrl: "https://staging.glink.so",
+        username: "kitze",
+        project: "mindy",
+      }),
+    ).toContain('src="https://staging.glink.so/widget.js"');
+
+    for (const localBase of [
+      "http://127.0.0.1:3000",
+      "http://localhost:3000",
+      "http://[::1]:3000",
+    ]) {
+      expect(
+        buildWidgetScriptTag({
+          baseUrl: localBase,
+          username: "kitze",
+          project: "mindy",
+        }),
+      ).toContain(`src="${localBase}/widget.js"`);
+    }
+
+    // Disallowed non-glink origins by default
+    for (const badBase of ["https://evil.example", "https://evilglink.so"]) {
+      expect(() =>
+        buildWidgetScriptTag({
+          baseUrl: badBase,
+          username: "kitze",
+          project: "mindy",
+        }),
+      ).toThrowError(GlinkApiError);
+    }
+
+    // Explicit allowCustomOrigin opts into custom https:// origin, still rejects plain http://
+    expect(
+      buildWidgetScriptTag({
+        baseUrl: "https://cdn.example.com",
+        allowCustomOrigin: true,
+        username: "kitze",
+        project: "mindy",
+      }),
+    ).toContain('src="https://cdn.example.com/widget.js"');
+
+    expect(() =>
+      buildWidgetScriptTag({
+        baseUrl: "http://cdn.example.com",
+        allowCustomOrigin: true,
+        username: "kitze",
+        project: "mindy",
+      }),
+    ).toThrowError(GlinkApiError);
+
+    // integrity and crossOrigin passthrough
+    const sri = "sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC";
+    const sriTag = buildWidgetScriptTag({
+      username: "kitze",
+      project: "mindy",
+      integrity: sri,
+      crossOrigin: "anonymous",
+    });
+    expect(sriTag).toContain(`integrity="${sri}"`);
+    expect(sriTag).toContain('crossorigin="anonymous"');
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const mounted = mountGlinkWidget({
+      username: "kitze",
+      project: "mindy",
+      integrity: sri,
+      crossOrigin: "use-credentials",
+      target: container,
+    });
+    expect(mounted.script.getAttribute("integrity")).toBe(sri);
+    expect(mounted.script.getAttribute("crossorigin")).toBe("use-credentials");
+    mounted.unmount();
+    container.remove();
+  });
+
+  it("preserves client `this` binding in GlinkStore.fetchChangelogs for class-based clients", async () => {
+    class ClassClient {
+      prefix = "bound";
+      async listChangelogs() {
+        return {
+          changelogs: [makeChangelog({ id: `${this.prefix}_list` })],
+          unseenCount: 1,
+          unreadCount: 1,
+        };
+      }
+      async getChangelogs() {
+        return {
+          changelogs: [makeChangelog({ id: `${this.prefix}_get` })],
+          unseenCount: 1,
+          unreadCount: 1,
+        };
+      }
+    }
+
+    const baseClient = createGlinkClient({
+      fetchImpl: async () => jsonResponse({ ok: true }),
+    });
+    const listClient = Object.assign(new ClassClient(), {
+      ...baseClient,
+      listChangelogs: ClassClient.prototype.listChangelogs,
+      getChangelogs: ClassClient.prototype.getChangelogs,
+    });
+    const store1 = createGlinkStore({ client: listClient });
+    const listRes = await store1.fetchChangelogs();
+    expect(listRes[0]?.id).toBe("bound_list");
+
+    const getOnlyClient = Object.assign(new ClassClient(), {
+      ...baseClient,
+      listChangelogs: undefined as unknown as typeof baseClient.listChangelogs,
+      getChangelogs: ClassClient.prototype.getChangelogs,
+    });
+    const store2 = createGlinkStore({ client: getOnlyClient });
+    const getRes = await store2.fetchChangelogs();
+    expect(getRes[0]?.id).toBe("bound_get");
+  });
+
+  it("rejects scope tokens that do not start with an ASCII alphanumeric character", () => {
+    for (const invalid of [".hidden", "-dash", "_under", ".", ".."]) {
+      expect(() =>
+        buildWidgetScriptTag({
+          username: "kitze",
+          project: "mindy",
+          channel: invalid,
+        }),
+      ).toThrowError(GlinkApiError);
+    }
+    expect(() =>
+      buildWidgetScriptTag({
+        username: "",
+        project: "mindy",
+      }),
+    ).toThrowError(GlinkApiError);
+    expect(
+      buildWidgetScriptTag({
+        username: "a",
+        project: "0-app_v1.2",
+        channel: "A1.2_3-rc",
+      }),
+    ).toContain('data-channel="A1.2_3-rc"');
+  });
 });

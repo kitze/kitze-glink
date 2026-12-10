@@ -520,11 +520,10 @@ export class GlinkStore {
     }));
 
     try {
-      const fetchFn =
+      const res =
         typeof this.client.listChangelogs === "function"
-          ? this.client.listChangelogs
-          : this.client.getChangelogs;
-      const res = await fetchFn(requestOptions);
+          ? await this.client.listChangelogs(requestOptions)
+          : await this.client.getChangelogs(requestOptions);
       if (seq !== this.changelogsSeq) {
         return res.changelogs;
       }

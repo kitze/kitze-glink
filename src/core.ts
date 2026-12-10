@@ -27,6 +27,7 @@ export {
 export {
   buildWidgetScriptTag,
   mountGlinkWidget,
+  type GlinkWidgetCrossOrigin,
   type GlinkWidgetOptions,
   type GlinkMountWidgetOptions,
   type GlinkMountedWidget,

@@ -7,6 +7,10 @@ import { GlinkApiError, type GlinkVisibilityMode } from "./types.js";
 
 const DEFAULT_WIDGET_BASE_URL = "https://glink.so";
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const VALID_CROSS_ORIGIN = new Set(["", "anonymous", "use-credentials"]);
+
+export type GlinkWidgetCrossOrigin = "" | "anonymous" | "use-credentials";
 
 export interface GlinkWidgetOptions {
   username: string;
@@ -16,6 +20,17 @@ export interface GlinkWidgetOptions {
   projectSlug?: string;
   /** Glink origin hosting `/widget.js`. @default "https://glink.so" */
   baseUrl?: string;
+  /**
+   * Allow loading `widget.js` from an arbitrary `https://` origin outside the
+   * default allowlist (`glink.so`, `*.glink.so`, and loopback dev hosts
+   * `127.0.0.1` / `localhost` / `[::1]`).
+   * @default false
+   */
+  allowCustomOrigin?: boolean;
+  /** Optional Subresource Integrity (SRI) hash passed to `<script integrity="...">`. */
+  integrity?: string;
+  /** Optional CORS setting passed to `<script crossorigin="...">`. */
+  crossOrigin?: GlinkWidgetCrossOrigin;
   /** Optional release channel slug (`data-channel`). */
   channel?: string;
   /** Optional product/app slug scope (`data-app`). */
@@ -51,7 +66,23 @@ interface ResolvedWidgetScriptAttrs {
   src: string;
   async: boolean;
   defer: boolean;
+  integrity?: string;
+  crossOrigin?: GlinkWidgetCrossOrigin;
   dataAttributes: Array<[string, string]>;
+}
+
+function isDefaultAllowedWidgetOrigin(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  if (LOOPBACK_HOSTS.has(host)) {
+    return true;
+  }
+  if (url.protocol !== "https:") {
+    return false;
+  }
+  if (host === "glink.so") {
+    return true;
+  }
+  return host.endsWith(".glink.so") && host.length > ".glink.so".length && !host.startsWith(".");
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -75,6 +106,48 @@ function resolveWidgetAttrs(
       400,
       "INVALID_BASE_URL",
     );
+  }
+
+  const parsedBaseUrl = new URL(rawBaseUrl);
+  if (
+    !options.allowCustomOrigin &&
+    !isDefaultAllowedWidgetOrigin(parsedBaseUrl)
+  ) {
+    throw new GlinkApiError(
+      `Disallowed Glink widget baseUrl origin "${parsedBaseUrl.origin}". Only glink.so, *.glink.so, and loopback hosts are allowed by default; pass allowCustomOrigin: true to opt into custom origins.`,
+      400,
+      "DISALLOWED_WIDGET_ORIGIN",
+    );
+  }
+
+  let integrity: string | undefined;
+  if (options.integrity !== undefined) {
+    const trimmedIntegrity = options.integrity.trim();
+    if (trimmedIntegrity) {
+      if (
+        trimmedIntegrity.length > 512 ||
+        CONTROL_CHAR_RE.test(trimmedIntegrity)
+      ) {
+        throw new GlinkApiError(
+          "Invalid Glink widget integrity attribute.",
+          400,
+          "INVALID_INTEGRITY",
+        );
+      }
+      integrity = trimmedIntegrity;
+    }
+  }
+
+  let crossOrigin: GlinkWidgetCrossOrigin | undefined;
+  if (options.crossOrigin !== undefined) {
+    if (!VALID_CROSS_ORIGIN.has(options.crossOrigin)) {
+      throw new GlinkApiError(
+        `Invalid Glink widget crossOrigin "${String(options.crossOrigin)}". Expected "", "anonymous", or "use-credentials".`,
+        400,
+        "INVALID_CROSS_ORIGIN",
+      );
+    }
+    crossOrigin = options.crossOrigin;
   }
 
   const username = validateGlinkScopeToken(options.username, "username");
@@ -133,6 +206,8 @@ function resolveWidgetAttrs(
     src: `${rawBaseUrl}/widget.js`,
     async: options.async ?? true,
     defer: options.defer ?? false,
+    integrity,
+    crossOrigin,
     dataAttributes,
   };
 }
@@ -145,6 +220,12 @@ function resolveWidgetAttrs(
 export function buildWidgetScriptTag(options: GlinkWidgetOptions): string {
   const resolved = resolveWidgetAttrs(options);
   const attrs: string[] = [`src="${escapeHtmlAttr(resolved.src)}"`];
+  if (resolved.integrity !== undefined) {
+    attrs.push(`integrity="${escapeHtmlAttr(resolved.integrity)}"`);
+  }
+  if (resolved.crossOrigin !== undefined) {
+    attrs.push(`crossorigin="${escapeHtmlAttr(resolved.crossOrigin)}"`);
+  }
   for (const [name, value] of resolved.dataAttributes) {
     attrs.push(`${name}="${escapeHtmlAttr(value)}"`);
   }
@@ -180,6 +261,12 @@ export function mountGlinkWidget(
   script.src = resolved.src;
   script.async = resolved.async;
   script.defer = resolved.defer;
+  if (resolved.integrity !== undefined) {
+    script.setAttribute("integrity", resolved.integrity);
+  }
+  if (resolved.crossOrigin !== undefined) {
+    script.setAttribute("crossorigin", resolved.crossOrigin);
+  }
   for (const [name, value] of resolved.dataAttributes) {
     script.setAttribute(name, value);
   }

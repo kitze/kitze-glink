@@ -14,12 +14,12 @@ var GlinkApiError = class extends Error {
 
 // src/core/embed.ts
 var LOCAL_DEV_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
-var SAFE_SCOPE_TOKEN_RE = /^[A-Za-z0-9._-]{1,64}$/;
+var SAFE_SCOPE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function validateGlinkScopeToken(value, label) {
   const trimmed = value.trim();
-  if (!trimmed || trimmed === "." || trimmed === ".." || !SAFE_SCOPE_TOKEN_RE.test(trimmed)) {
+  if (!trimmed || !SAFE_SCOPE_TOKEN_RE.test(trimmed)) {
     throw new GlinkApiError(
-      `Invalid Glink ${label} "${value}". Must match ^[A-Za-z0-9._-]{1,64}$.`,
+      `Invalid Glink ${label} "${value}". Must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.`,
       400,
       `INVALID_${label.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`
     );

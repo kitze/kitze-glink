@@ -8,22 +8,17 @@ const DEFAULT_GLINK_BASE_URL = "https://glink.so";
 
 const LOCAL_DEV_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
-const SAFE_SCOPE_TOKEN_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const SAFE_SCOPE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
  * Strictly validates a release channel, app, username, or project slug token.
- * Must match `^[A-Za-z0-9._-]{1,64}$` and cannot be `.` or `..`.
+ * Must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
  */
 export function validateGlinkScopeToken(value: string, label: string): string {
   const trimmed = value.trim();
-  if (
-    !trimmed ||
-    trimmed === "." ||
-    trimmed === ".." ||
-    !SAFE_SCOPE_TOKEN_RE.test(trimmed)
-  ) {
+  if (!trimmed || !SAFE_SCOPE_TOKEN_RE.test(trimmed)) {
     throw new GlinkApiError(
-      `Invalid Glink ${label} "${value}". Must match ^[A-Za-z0-9._-]{1,64}$.`,
+      `Invalid Glink ${label} "${value}". Must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.`,
       400,
       `INVALID_${label.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`,
     );

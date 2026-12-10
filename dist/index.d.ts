@@ -4,7 +4,7 @@ import 'react';
 
 /**
  * Strictly validates a release channel, app, username, or project slug token.
- * Must match `^[A-Za-z0-9._-]{1,64}$` and cannot be `.` or `..`.
+ * Must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
  */
 declare function validateGlinkScopeToken(value: string, label: string): string;
 /**
@@ -33,6 +33,7 @@ declare function buildGlinkEmbedUrl(options: GlinkEmbedOptions): string;
 declare const buildEmbedUrl: typeof buildGlinkEmbedUrl;
 declare function extractOrigin(url: string): string | null;
 
+type GlinkWidgetCrossOrigin = "" | "anonymous" | "use-credentials";
 interface GlinkWidgetOptions {
     username: string;
     /** Glink project slug (`data-project`). */
@@ -41,6 +42,17 @@ interface GlinkWidgetOptions {
     projectSlug?: string;
     /** Glink origin hosting `/widget.js`. @default "https://glink.so" */
     baseUrl?: string;
+    /**
+     * Allow loading `widget.js` from an arbitrary `https://` origin outside the
+     * default allowlist (`glink.so`, `*.glink.so`, and loopback dev hosts
+     * `127.0.0.1` / `localhost` / `[::1]`).
+     * @default false
+     */
+    allowCustomOrigin?: boolean;
+    /** Optional Subresource Integrity (SRI) hash passed to `<script integrity="...">`. */
+    integrity?: string;
+    /** Optional CORS setting passed to `<script crossorigin="...">`. */
+    crossOrigin?: GlinkWidgetCrossOrigin;
     /** Optional release channel slug (`data-channel`). */
     channel?: string;
     /** Optional product/app slug scope (`data-app`). */
@@ -166,4 +178,4 @@ declare function createLocalStorageTokenStorage(key?: string): GlinkTokenStorage
  */
 declare function createDesktopGlinkClient(options: GlinkDesktopClientOptions): GlinkDesktopClient;
 
-export { GlinkAccountProfile, GlinkClient, GlinkDesktopAuthConfirmInput, GlinkDesktopAuthSession, type GlinkDesktopClient, type GlinkDesktopClientOptions, type GlinkDesktopConnectOptions, type GlinkDesktopConnectResult, GlinkDesktopOAuthPollResponse, GlinkDesktopOAuthStartResponse, GlinkEmbedOptions, type GlinkMountWidgetOptions, type GlinkMountedWidget, GlinkOAuthPopupResult, GlinkOkResponse, GlinkTokenStorage, GlinkVerifyStart, GlinkVisibilityMode, type GlinkWidgetOptions, buildEmbedUrl, buildGlinkEmbedUrl, buildWidgetScriptTag, createDesktopGlinkClient, createLocalStorageTokenStorage, createMemoryTokenStorage, extractOrigin, isAllowedRemoteUrl, isDesktopClient, isSafeMediaOrLinkUrl, mountGlinkWidget, validateGlinkScopeToken, validateGlinkVisibilityMode };
+export { GlinkAccountProfile, GlinkClient, GlinkDesktopAuthConfirmInput, GlinkDesktopAuthSession, type GlinkDesktopClient, type GlinkDesktopClientOptions, type GlinkDesktopConnectOptions, type GlinkDesktopConnectResult, GlinkDesktopOAuthPollResponse, GlinkDesktopOAuthStartResponse, GlinkEmbedOptions, type GlinkMountWidgetOptions, type GlinkMountedWidget, GlinkOAuthPopupResult, GlinkOkResponse, GlinkTokenStorage, GlinkVerifyStart, GlinkVisibilityMode, type GlinkWidgetCrossOrigin, type GlinkWidgetOptions, buildEmbedUrl, buildGlinkEmbedUrl, buildWidgetScriptTag, createDesktopGlinkClient, createLocalStorageTokenStorage, createMemoryTokenStorage, extractOrigin, isAllowedRemoteUrl, isDesktopClient, isSafeMediaOrLinkUrl, mountGlinkWidget, validateGlinkScopeToken, validateGlinkVisibilityMode };

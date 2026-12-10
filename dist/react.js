@@ -16,7 +16,7 @@ import {
   useGlinkStatus,
   useGlinkThread,
   useGlinkUpload
-} from "./chunk-U4H3XOGI.js";
+} from "./chunk-ISREWALU.js";
 export {
   GlinkAttachmentPicker,
   GlinkClaimModal,
