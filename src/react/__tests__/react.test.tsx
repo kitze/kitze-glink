@@ -7,11 +7,16 @@ import {
   GlinkNotificationBell,
   GlinkProvider,
   GlinkReportDialog,
+  useGlinkChangelogs,
   type GlinkChangelog,
   type GlinkRequestListItem,
   type GlinkStatus,
   type GlinkThread,
 } from "../../index.js";
+
+function futureIso(hoursFromNow = 24): string {
+  return new Date(Date.now() + hoursFromNow * 60 * 60 * 1000).toISOString();
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -400,7 +405,7 @@ describe("<GlinkReportDialog /> — Spotlight report, paste upload & inline 6-di
           verified: true,
           email: "unverified@example.com",
           emailProof: "hmac_proof_xyz",
-          expiresAt: "2026-12-08T20:00:00Z",
+          expiresAt: futureIso(24),
         });
       }
       if (url === "/api/glink/requests" && init?.method === "POST") {
@@ -1215,5 +1220,292 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
       const iframe = screen.getByTitle("Glink create-request") as HTMLIFrameElement;
       expect(iframe.src).toContain("token=minted_1");
     });
+  });
+});
+
+describe("v0.2.0 React channel scoping & opt-in async diagnostics", () => {
+  it("scopes GlinkProvider changelogs and widget GlinkEmbed by channel/app/visibilityMode and updates via setChannel", async () => {
+    const changelogUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(makeBaseStatus());
+      }
+      if (url.startsWith("/api/glink/changelogs")) {
+        changelogUrls.push(url);
+        return jsonResponse({
+          changelogs: sampleChangelogs,
+          unseenCount: 0,
+          unreadCount: 0,
+        });
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    function ChannelControls() {
+      const { channel, setChannel, refresh } = useGlinkChangelogs();
+      return (
+        <div>
+          <span data-testid="active-channel">{channel ?? "none"}</span>
+          <button type="button" onClick={() => void refresh()}>
+            Load changelogs
+          </button>
+          <button type="button" onClick={() => setChannel("beta")}>
+            Switch beta
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <GlinkProvider
+        fetchImpl={fetchImpl}
+        pollIntervalMs={0}
+        channel="stable"
+        app="desktop"
+        visibilityMode="exact"
+      >
+        <ChannelControls />
+        <GlinkEmbed
+          kind="widget"
+          username="kitze"
+          projectSlug="mindy"
+          switcher={false}
+        />
+      </GlinkProvider>,
+    );
+
+    expect(screen.getByTestId("active-channel")).toHaveTextContent("stable");
+    const iframe = screen.getByTitle("Glink widget") as HTMLIFrameElement;
+    expect(iframe.src).toBe(
+      "https://glink.so/kitze/mindy/widget?channel=stable&app=desktop&mode=exact&switcher=false",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Load changelogs" }));
+    await waitFor(() => {
+      expect(changelogUrls).toEqual([
+        "/api/glink/changelogs?channel=stable&app=desktop&mode=exact",
+      ]);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch beta" }));
+    expect(screen.getByTestId("active-channel")).toHaveTextContent("beta");
+    expect((screen.getByTitle("Glink widget") as HTMLIFrameElement).src).toBe(
+      "https://glink.so/kitze/mindy/widget?channel=beta&app=desktop&mode=exact&switcher=false",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Load changelogs" }));
+    await waitFor(() => {
+      expect(changelogUrls).toEqual([
+        "/api/glink/changelogs?channel=stable&app=desktop&mode=exact",
+        "/api/glink/changelogs?channel=beta&app=desktop&mode=exact",
+      ]);
+    });
+  });
+
+  it("collects diagnostics strictly async only when opted in, sanitizes output, and never touches clipboard", async () => {
+    const submittedBodies: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(makeBaseStatus());
+      }
+      if (url === "/api/glink/requests" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        submittedBodies.push(body);
+        return jsonResponse(
+          {
+            id: `req_diag_${submittedBodies.length}`,
+            title: body.title,
+            content: body.content,
+            createdAt: "2026-12-10T06:00:00Z",
+            updatedAt: "2026-12-10T06:00:00Z",
+            public: false,
+            approved: false,
+            closed: false,
+            locked: false,
+            deletedAt: null,
+            projectId: "proj_1",
+            requestCategoryId: body.categoryId ?? null,
+            roadmapEntryId: null,
+            category: { id: "cat_bug", name: "Bug" },
+            statusLabel: "Open",
+            claimed: false,
+          },
+          201,
+        );
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const writeTextSpy = vi.fn();
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextSpy },
+      configurable: true,
+    });
+
+    let resolveDiag!: (val: string | null) => void;
+    const diagnosticsProvider = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveDiag = resolve;
+        }),
+    );
+
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog
+          open
+          onOpenChange={onOpenChange}
+          diagnosticsProvider={diagnosticsProvider}
+        />
+      </GlinkProvider>,
+    );
+
+    // Wait for status load; opening MUST NOT call diagnosticsProvider or clipboard
+    await waitFor(() => {
+      expect(screen.getByLabelText("Include diagnostics")).toBeInTheDocument();
+    });
+    const checkbox = screen.getByLabelText(
+      "Include diagnostics",
+    ) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(diagnosticsProvider).not.toHaveBeenCalled();
+
+    // 1) Submit unchecked -> diagnosticsProvider is NOT called and body has no diagnostics block
+    fireEvent.change(screen.getByPlaceholderText("Summary"), {
+      target: { value: "Plain bug" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Details/i), {
+      target: { value: "Repro without diagnostics." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Submit$/i }));
+
+    await waitFor(() => {
+      expect(submittedBodies).toHaveLength(1);
+    });
+    expect(diagnosticsProvider).not.toHaveBeenCalled();
+    expect(submittedBodies[0]?.content).toBe("Repro without diagnostics.");
+    expect(writeTextSpy).not.toHaveBeenCalled();
+
+    // 2) Reopen, check "Include diagnostics", submit -> runs async, sanitizes control chars & backticks
+    rerender(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog
+          open={false}
+          onOpenChange={onOpenChange}
+          diagnosticsProvider={diagnosticsProvider}
+        />
+      </GlinkProvider>,
+    );
+    rerender(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog
+          open
+          onOpenChange={onOpenChange}
+          diagnosticsProvider={diagnosticsProvider}
+        />
+      </GlinkProvider>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText("Summary"), {
+      target: { value: "Crash with diag" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Details/i), {
+      target: { value: "App froze on export." },
+    });
+    fireEvent.click(screen.getByLabelText("Include diagnostics"));
+    // Toggling checkbox alone does not block or run provider prematurely
+    expect(diagnosticsProvider).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Submit$/i }));
+    await waitFor(() => {
+      expect(diagnosticsProvider).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      screen.getByRole("button", { name: /Collecting diagnostics/i }),
+    ).toBeDisabled();
+
+    await act(async () => {
+      resolveDiag("OS: macOS 15.2\u0000\r\n```\nApp: 0.2.0");
+    });
+
+    await waitFor(() => {
+      expect(submittedBodies).toHaveLength(2);
+    });
+    expect(submittedBodies[1]?.content).toBe(
+      "App froze on export.\n\n---\nDiagnostics:\n```text\nOS: macOS 15.2\n` ` `\nApp: 0.2.0\n```",
+    );
+    expect(writeTextSpy).not.toHaveBeenCalled();
+  });
+
+  it("still submits cleanly when diagnosticsProvider returns null or rejects", async () => {
+    const submittedBodies: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === "/api/glink/status") {
+        return jsonResponse(makeBaseStatus());
+      }
+      if (url === "/api/glink/requests" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        submittedBodies.push(body);
+        return jsonResponse(
+          {
+            id: "req_fallback",
+            title: body.title,
+            content: body.content,
+            createdAt: "2026-12-10T06:00:00Z",
+            updatedAt: "2026-12-10T06:00:00Z",
+            public: false,
+            approved: false,
+            closed: false,
+            locked: false,
+            deletedAt: null,
+            projectId: "proj_1",
+            requestCategoryId: body.categoryId ?? null,
+            roadmapEntryId: null,
+            category: { id: "cat_bug", name: "Bug" },
+            statusLabel: "Open",
+            claimed: false,
+          },
+          201,
+        );
+      }
+      return jsonResponse({ ok: true });
+    };
+
+    const failingProvider = vi.fn().mockRejectedValue(new Error("log read denied"));
+    render(
+      <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+        <GlinkReportDialog
+          open
+          onOpenChange={vi.fn()}
+          diagnosticsProvider={failingProvider}
+          defaultIncludeDiagnostics
+        />
+      </GlinkProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText("Include diagnostics") as HTMLInputElement).checked,
+      ).toBe(true);
+    });
+    fireEvent.change(screen.getByPlaceholderText("Summary"), {
+      target: { value: "Resilient report" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Details/i), {
+      target: { value: "Still submits even if diagnostics fails." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Submit$/i }));
+
+    await waitFor(() => {
+      expect(submittedBodies).toHaveLength(1);
+    });
+    expect(failingProvider).toHaveBeenCalledTimes(1);
+    expect(submittedBodies[0]?.content).toBe(
+      "Still submits even if diagnostics fails.",
+    );
   });
 });

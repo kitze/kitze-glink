@@ -281,6 +281,7 @@ function Header() {
           url: window.location.pathname,
           viewport: `${window.innerWidth}x${window.innerHeight}`,
         })}
+        diagnosticsProvider={async () => `appVersion: 2.4.0\nua: ${navigator.userAgent}`}
       />
     </>
   );
@@ -300,16 +301,42 @@ If `status.emailVerified` is `false` and no Glink account is linked, `<GlinkRepo
 - Clicking **Sign in with Glink** opens `${baseUrl}/account/connect?popup=1` and strictly validates `event.origin === window.location.origin` and `event.data.type === "glink:oauth"` before refreshing status.
 - Clicking **Claim requests** opens `<GlinkClaimModal />`, which runs `POST /account/claim-handoff` → `POST /account/claim/preview`, displays only verified-provenance requests with checkboxes and **Not mine** dismiss toggles, and confirms atomically via `POST /account/claim/confirm`.
 
-## Themed Embeds
+## Release Channels & App Scoping
+
+Scope changelogs and widget embeds to a specific release channel (`stable`, `beta`, `nightly`), app/product slug, and visibility mode (`"cumulative"` or `"exact"`):
+
+```tsx
+<GlinkProvider
+  baseUrl="/api/glink"
+  channel="beta"
+  app="desktop"
+  visibilityMode="cumulative"
+>
+  <GlinkNotificationBell />
+</GlinkProvider>
+```
+
+Switch channels at runtime via `store.setChannel("stable")` or `useGlinkChangelogs().setChannel("stable")`, or query directly via `client.listChangelogs({ channel: "beta", app: "desktop", mode: "exact" })`.
+
+### Opt-In Async Diagnostics
+
+Pass `diagnosticsProvider` to `<GlinkReportDialog />` (or `<GlinkNotificationBell />`) to render a compact opt-in **Include diagnostics** checkbox. It runs strictly asynchronously on submit only when checked, sanitizes control characters and code fences, and never blocks dialog open or touches the clipboard.
+
+## Themed Embeds & Widget Script Helper
 
 ```tsx
 import { GlinkEmbed } from "@kitze/glink/react";
+import { buildEmbedUrl, buildWidgetScriptTag, mountGlinkWidget } from "@kitze/glink/core";
 
-// Public changelog widget
+// Public changelog widget scoped to a release channel
 <GlinkEmbed
   kind="widget"
   username="kitze"
   projectSlug="artisto"
+  channel="beta"
+  app="desktop"
+  mode="exact"
+  switcher={false}
   theme="dark"
   backgroundColor="#141414"
 />
@@ -321,6 +348,23 @@ import { GlinkEmbed } from "@kitze/glink/react";
   backgroundColor="#141414"
   authenticated
 />
+
+// Generate or dynamically mount https://glink.so/widget.js
+const tag = buildWidgetScriptTag({
+  username: "kitze",
+  project: "artisto",
+  channel: "beta",
+  app: "desktop",
+  mode: "cumulative",
+  switcher: true,
+});
+
+const mounted = mountGlinkWidget({
+  username: "kitze",
+  project: "artisto",
+  channel: "beta",
+});
+// Later: mounted.unmount();
 ```
 
 ## Framework-Agnostic Core (`@kitze/glink/core`)
@@ -437,7 +481,7 @@ export function SizzyToolbar() {
 ## Exports
 
 - `@kitze/glink` — Core + Desktop + React re-exports
-- `@kitze/glink/core` — `createGlinkClient`, `GlinkStore`, `createGlinkStore`, `buildGlinkEmbedUrl`, `validateGlinkUploadFile`, `GlinkApiError`, and full wire types (zero React dependency)
+- `@kitze/glink/core` — `createGlinkClient`, `GlinkStore`, `createGlinkStore`, `buildGlinkEmbedUrl` (`buildEmbedUrl`), `buildWidgetScriptTag`, `mountGlinkWidget`, `validateGlinkScopeToken`, `validateGlinkUploadFile`, `GlinkApiError`, and full wire types (zero React dependency)
 - `@kitze/glink/desktop` — `createDesktopGlinkClient`, `isDesktopClient`, `createMemoryTokenStorage`, `createLocalStorageTokenStorage`, and desktop contract types (zero React dependency)
 - `@kitze/glink/react` — `GlinkProvider`, hooks (`useGlink`, `useGlinkStatus`, `useGlinkBell`, `useGlinkChangelogs`, `useGlinkRequests`, `useGlinkThread`, `useGlinkUpload`, `useGlinkAccount`), components (`GlinkNotificationBell`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`), and `createGlinkSpotlightCommands`
 - `@kitze/glink/styles.css` — Themeable stylesheet using `--glink-*` CSS custom properties

@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildEmbedUrl,
   buildGlinkEmbedUrl,
+  buildWidgetScriptTag,
   createGlinkClient,
   createGlinkStore,
   GlinkApiError,
   GLINK_MAX_IMAGE_BYTES,
   GLINK_MAX_VIDEO_BYTES,
   isSafeMediaOrLinkUrl,
+  mountGlinkWidget,
   validateGlinkUploadFile,
   type GlinkChangelog,
   type GlinkRequestListItem,
@@ -884,5 +887,222 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
       status: 307,
     });
     expect(putRedirects).toEqual(["manual", "manual"]);
+  });
+});
+
+describe("Release channels, widget embed params & widget.js helpers (v0.2.0)", () => {
+  it("appends validated channel, app, mode, and limit query params in listChangelogs and rejects invalid tokens", async () => {
+    const requestedUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      requestedUrls.push(String(input));
+      return jsonResponse({
+        changelogs: [makeChangelog()],
+        unseenCount: 1,
+        unreadCount: 1,
+      });
+    };
+
+    const client = createGlinkClient({ fetchImpl });
+    await client.listChangelogs({
+      channel: "beta_1.2",
+      app: "desktop-mac",
+      mode: "exact",
+      limit: 25,
+    });
+    await client.getChangelogs({
+      channel: "stable",
+      visibilityMode: "cumulative",
+    });
+
+    expect(requestedUrls[0]).toBe(
+      "/api/glink/changelogs?limit=25&channel=beta_1.2&app=desktop-mac&mode=exact",
+    );
+    expect(requestedUrls[1]).toBe(
+      "/api/glink/changelogs?channel=stable&mode=cumulative",
+    );
+
+    expect(() => client.listChangelogs({ channel: "../admin" })).toThrowError(
+      GlinkApiError,
+    );
+    expect(() => client.listChangelogs({ app: "bad app" })).toThrowError(
+      GlinkApiError,
+    );
+    expect(() =>
+      client.listChangelogs({ channel: "a".repeat(65) }),
+    ).toThrowError(GlinkApiError);
+    expect(() =>
+      client.listChangelogs({ mode: "invalid" as "exact" }),
+    ).toThrowError(GlinkApiError);
+  });
+
+  it("scopes GlinkStore changelogs by channel/app/visibilityMode and updates cleanly on setChannel()", async () => {
+    const urls: string[] = [];
+    let resolveStale!: (res: Response) => void;
+    let callCount = 0;
+
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      urls.push(url);
+      callCount++;
+      if (callCount === 1) {
+        return jsonResponse({
+          changelogs: [makeChangelog({ id: "chg_stable", title: "Stable 1.0" })],
+          unseenCount: 1,
+          unreadCount: 1,
+        });
+      }
+      if (callCount === 2) {
+        return new Promise<Response>((resolve) => {
+          resolveStale = resolve;
+        });
+      }
+      return jsonResponse({
+        changelogs: [makeChangelog({ id: "chg_nightly", title: "Nightly 2.0" })],
+        unseenCount: 1,
+        unreadCount: 1,
+      });
+    };
+
+    const store = createGlinkStore({
+      fetchImpl,
+      channel: "stable",
+      app: "mac",
+      visibilityMode: "cumulative",
+    });
+
+    expect(store.getSnapshot().channel).toBe("stable");
+    expect(store.getSnapshot().app).toBe("mac");
+    expect(store.getSnapshot().visibilityMode).toBe("cumulative");
+
+    await store.fetchChangelogs();
+    expect(urls[0]).toBe(
+      "/api/glink/changelogs?channel=stable&app=mac&mode=cumulative",
+    );
+    expect(store.getSnapshot().changelogsLoaded).toBe(true);
+
+    // Start an in-flight fetch for beta, then switch to nightly before it resolves
+    store.setChannel("beta");
+    expect(store.getSnapshot().channel).toBe("beta");
+    expect(store.getSnapshot().changelogsLoaded).toBe(false);
+    const stalePromise = store.fetchChangelogs();
+
+    store.setChannel("nightly");
+    await store.fetchChangelogs();
+    expect(urls[1]).toBe("/api/glink/changelogs?channel=beta&app=mac&mode=cumulative");
+    expect(urls[2]).toBe("/api/glink/changelogs?channel=nightly&app=mac&mode=cumulative");
+    expect(store.getSnapshot().changelogs[0]?.id).toBe("chg_nightly");
+
+    // Stale beta response arrives later and MUST NOT overwrite nightly changelogs
+    resolveStale(
+      jsonResponse({
+        changelogs: [makeChangelog({ id: "chg_beta", title: "Beta stale" })],
+        unseenCount: 0,
+        unreadCount: 0,
+      }),
+    );
+    await stalePromise;
+    expect(store.getSnapshot().changelogs[0]?.id).toBe("chg_nightly");
+
+    // Clearing channel omits channel query param
+    store.setChannel(null);
+    expect(store.getSnapshot().channel).toBeNull();
+    expect(() => store.setChannel("../bad")).toThrowError(GlinkApiError);
+  });
+
+  it("supports channel, app, mode, and switcher params in buildEmbedUrl / buildGlinkEmbedUrl for widget embeds", () => {
+    expect(buildEmbedUrl).toBe(buildGlinkEmbedUrl);
+
+    const widgetUrl = buildEmbedUrl({
+      username: "kitze",
+      projectSlug: "sizzy",
+      kind: "widget",
+      theme: "dark",
+      channel: "beta",
+      app: "electron",
+      mode: "exact",
+      switcher: false,
+    });
+    expect(widgetUrl).toBe(
+      "https://glink.so/kitze/sizzy/widget?theme=dark&channel=beta&app=electron&mode=exact&switcher=false",
+    );
+
+    // Non-widget embeds do not append widget-only channel/switcher query params
+    const requestUrl = buildEmbedUrl({
+      username: "kitze",
+      projectSlug: "sizzy",
+      kind: "create-request",
+      channel: "beta",
+      switcher: true,
+    });
+    expect(requestUrl).toBe(
+      "https://glink.so/kitze/sizzy/create-request/embed",
+    );
+
+    expect(() =>
+      buildEmbedUrl({
+        username: "kitze",
+        projectSlug: "sizzy",
+        kind: "widget",
+        channel: "bad/channel",
+      }),
+    ).toThrowError(GlinkApiError);
+  });
+
+  it("builds validated widget.js script tags and mounts/unmounts into the DOM", () => {
+    const tag = buildWidgetScriptTag({
+      username: "kitze",
+      project: "mindy",
+      channel: "beta",
+      app: "macos",
+      mode: "exact",
+      switcher: true,
+      theme: "dark",
+      mountSelector: "#changelog-slot",
+    });
+
+    expect(tag).toBe(
+      '<script src="https://glink.so/widget.js" data-username="kitze" data-project="mindy" data-channel="beta" data-app="macos" data-mode="exact" data-switcher="true" data-theme="dark" data-mount="#changelog-slot" async></script>',
+    );
+
+    expect(() =>
+      buildWidgetScriptTag({
+        username: "kitze",
+        project: "../evil",
+      }),
+    ).toThrowError(GlinkApiError);
+
+    expect(() =>
+      buildWidgetScriptTag({
+        baseUrl: "http://evil.example",
+        username: "kitze",
+        project: "mindy",
+      }),
+    ).toThrowError(GlinkApiError);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const mounted = mountGlinkWidget({
+      username: "kitze",
+      projectSlug: "sotto",
+      channel: "stable",
+      app: "mac",
+      mode: "cumulative",
+      switcher: false,
+      target: container,
+    });
+
+    expect(mounted.src).toBe("https://glink.so/widget.js");
+    expect(container.contains(mounted.script)).toBe(true);
+    expect(mounted.script.getAttribute("src")).toBe("https://glink.so/widget.js");
+    expect(mounted.script.getAttribute("data-username")).toBe("kitze");
+    expect(mounted.script.getAttribute("data-project")).toBe("sotto");
+    expect(mounted.script.getAttribute("data-channel")).toBe("stable");
+    expect(mounted.script.getAttribute("data-app")).toBe("mac");
+    expect(mounted.script.getAttribute("data-mode")).toBe("cumulative");
+    expect(mounted.script.getAttribute("data-switcher")).toBe("false");
+
+    mounted.unmount();
+    expect(container.contains(mounted.script)).toBe(false);
+    container.remove();
   });
 });

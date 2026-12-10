@@ -23,7 +23,9 @@ import {
 import type {
   GlinkCreateRequestInput,
   GlinkDesktopAuthConfirmInput,
+  GlinkListChangelogsOptions,
   GlinkRequestStatusFilter,
+  GlinkVisibilityMode,
 } from "../core/types.js";
 
 export type GlinkThemeMode = "light" | "dark" | "auto";
@@ -53,6 +55,12 @@ export interface GlinkProviderProps extends GlinkClientOptions {
   autoFetch?: boolean;
   /** Default visual theme applied to Glink components. @default "auto" */
   theme?: GlinkThemeMode;
+  /** Optional release channel slug scoped on changelog queries and widget embeds. */
+  channel?: string;
+  /** Optional product/app slug scoped on changelog queries and widget embeds. */
+  app?: string;
+  /** Optional release channel visibility mode (`cumulative` | `exact`). */
+  visibilityMode?: GlinkVisibilityMode;
   children: ReactNode;
 }
 
@@ -70,9 +78,14 @@ export function GlinkProvider({
   refreshOnFocus = true,
   autoFetch = true,
   theme = "auto",
+  channel,
+  app,
+  visibilityMode,
   children,
 }: GlinkProviderProps) {
   const internalStoreRef = useRef<GlinkStore | null>(null);
+  const scopeRef = useRef({ channel, app, visibilityMode });
+  scopeRef.current = { channel, app, visibilityMode };
 
   const store = useMemo(() => {
     if (externalStore) {
@@ -89,6 +102,9 @@ export function GlinkProvider({
       getHeaders,
       pollIntervalMs,
       refreshOnFocus,
+      channel: scopeRef.current.channel,
+      app: scopeRef.current.app,
+      visibilityMode: scopeRef.current.visibilityMode,
     };
     const created = new GlinkStore(opts);
     internalStoreRef.current = created;
@@ -106,6 +122,24 @@ export function GlinkProvider({
     pollIntervalMs,
     refreshOnFocus,
   ]);
+
+  useEffect(() => {
+    if (!externalStore || channel !== undefined) {
+      store.setChannel(channel);
+    }
+  }, [store, externalStore, channel]);
+
+  useEffect(() => {
+    if (!externalStore || app !== undefined) {
+      store.setApp(app);
+    }
+  }, [store, externalStore, app]);
+
+  useEffect(() => {
+    if (!externalStore || visibilityMode !== undefined) {
+      store.setVisibilityMode(visibilityMode);
+    }
+  }, [store, externalStore, visibilityMode]);
 
   useEffect(() => {
     if (autoFetch) {
@@ -208,7 +242,14 @@ export function useGlinkChangelogs() {
   const { store, snapshot } = useGlink();
 
   const refresh = useCallback(
-    (limit?: number) => store.fetchChangelogs({ limit }),
+    (options?: number | GlinkListChangelogsOptions) =>
+      store.fetchChangelogs(
+        typeof options === "number" ? { limit: options } : options,
+      ),
+    [store],
+  );
+  const setChannel = useCallback(
+    (channel: string | null | undefined) => store.setChannel(channel),
     [store],
   );
   const markSeen = useCallback(
@@ -228,11 +269,15 @@ export function useGlinkChangelogs() {
   return {
     changelogs: snapshot.changelogs,
     loaded: snapshot.changelogsLoaded,
+    channel: snapshot.channel,
+    app: snapshot.app,
+    visibilityMode: snapshot.visibilityMode,
     unseenCount: snapshot.unseenChangelogsCount,
     unreadCount: snapshot.unreadChangelogsCount,
     loading: snapshot.loading.changelogs,
     error: snapshot.errors.changelogs,
     refresh,
+    setChannel,
     markSeen,
     markRead,
     markUnread,

@@ -1,8 +1,10 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
 } from "react";
 import {
@@ -10,11 +12,17 @@ import {
   extractOrigin,
   isAllowedRemoteUrl,
 } from "../core/embed.js";
-import type { GlinkEmbedKind, GlinkEmbedTheme } from "../core/types.js";
+import type {
+  GlinkEmbedKind,
+  GlinkEmbedTheme,
+  GlinkVisibilityMode,
+} from "../core/types.js";
 import { useOptionalGlinkContext } from "./context.js";
 import { cn } from "./utils.js";
 
 const DEFAULT_SANDBOX = "allow-scripts allow-forms allow-popups";
+const NOOP_SUBSCRIBE = () => () => {};
+const NULL_SNAPSHOT = () => null;
 
 export interface GlinkEmbedProps {
   kind: GlinkEmbedKind;
@@ -31,6 +39,14 @@ export interface GlinkEmbedProps {
   backgroundColor?: string;
   token?: string;
   activationId?: string;
+  /** Optional release channel slug (used on `widget` embeds). */
+  channel?: string;
+  /** Optional product/app slug scope (used on `widget` embeds). */
+  app?: string;
+  /** Optional release channel visibility mode (`cumulative` | `exact`, used on `widget` embeds). */
+  mode?: GlinkVisibilityMode;
+  /** Optional channel switcher toggle (`true` | `false`, used on `widget` embeds). */
+  switcher?: boolean;
   /**
    * When true, asks the host app BFF (`GET /api/glink/embed-url`) to build
    * the themed embed URL and optionally mint a short-lived reporter session token.
@@ -60,6 +76,10 @@ export function GlinkEmbed({
   backgroundColor,
   token,
   activationId,
+  channel: channelProp,
+  app: appProp,
+  mode: modeProp,
+  switcher,
   authenticated = false,
   title,
   minHeight = 360,
@@ -94,7 +114,31 @@ export function GlinkEmbed({
   const [error, setError] = useState<string | null>(null);
 
   const glinkCtx = useOptionalGlinkContext();
-  const client = authenticated ? (glinkCtx?.store.client ?? null) : null;
+  const store = glinkCtx?.store ?? null;
+  const subscribeStore = useCallback(
+    (cb: () => void) => (store ? store.subscribe(cb) : NOOP_SUBSCRIBE()),
+    [store],
+  );
+  const storeSnapshot = useSyncExternalStore(
+    subscribeStore,
+    store ? store.getSnapshot : NULL_SNAPSHOT,
+    store ? store.getServerSnapshot : NULL_SNAPSHOT,
+  );
+  const client = authenticated ? (store?.client ?? null) : null;
+
+  const effectiveChannel =
+    kind === "widget"
+      ? (channelProp ?? storeSnapshot?.channel ?? undefined)
+      : undefined;
+  const effectiveApp =
+    kind === "widget"
+      ? (appProp ?? storeSnapshot?.app ?? undefined)
+      : undefined;
+  const effectiveMode =
+    kind === "widget"
+      ? (modeProp ?? storeSnapshot?.visibilityMode ?? undefined)
+      : undefined;
+  const effectiveSwitcher = kind === "widget" ? switcher : undefined;
 
   const allowedOrigin = useMemo(
     () => (isAllowedRemoteUrl(baseUrl) ? extractOrigin(baseUrl) : null),
@@ -117,6 +161,10 @@ export function GlinkEmbed({
         backgroundColor,
         token,
         activationId,
+        channel: effectiveChannel,
+        app: effectiveApp,
+        mode: effectiveMode,
+        switcher: effectiveSwitcher,
       });
       return { url, error: null };
     } catch (err) {
@@ -138,6 +186,10 @@ export function GlinkEmbed({
     backgroundColor,
     token,
     activationId,
+    effectiveChannel,
+    effectiveApp,
+    effectiveMode,
+    effectiveSwitcher,
   ]);
 
   useEffect(() => {
@@ -188,6 +240,10 @@ export function GlinkEmbed({
         versionTo,
         theme,
         backgroundColor,
+        channel: effectiveChannel,
+        app: effectiveApp,
+        mode: effectiveMode,
+        switcher: effectiveSwitcher,
         authenticated: true,
         activationId,
         signal: controller.signal,
@@ -239,6 +295,10 @@ export function GlinkEmbed({
     theme,
     backgroundColor,
     activationId,
+    effectiveChannel,
+    effectiveApp,
+    effectiveMode,
+    effectiveSwitcher,
   ]);
 
   // Reset iframe loaded state whenever the resolved URL changes

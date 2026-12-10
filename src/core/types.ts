@@ -78,6 +78,18 @@ export interface GlinkChangelog {
   readAt: string | null;
 }
 
+export type GlinkVisibilityMode = "cumulative" | "exact";
+
+export interface GlinkListChangelogsOptions {
+  limit?: number;
+  channel?: string;
+  app?: string;
+  mode?: GlinkVisibilityMode;
+  /** Compatibility alias for `mode`. */
+  visibilityMode?: GlinkVisibilityMode;
+  signal?: AbortSignal;
+}
+
 export interface GlinkChangelogsResponse {
   changelogs: GlinkChangelog[];
   unseenCount: number;
@@ -260,6 +272,14 @@ export interface GlinkEmbedOptions {
   backgroundColor?: string;
   token?: string;
   activationId?: string;
+  /** Release channel slug (used on `widget` embeds). */
+  channel?: string;
+  /** App/product slug scope (used on `widget` embeds). */
+  app?: string;
+  /** Release channel visibility mode (`cumulative` | `exact`, used on `widget` embeds). */
+  mode?: GlinkVisibilityMode;
+  /** Whether to show the channel switcher in `widget` embeds. */
+  switcher?: boolean;
 }
 
 export interface GlinkEmbedUrlResponse {

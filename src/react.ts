@@ -22,6 +22,7 @@ export {
 export {
   GlinkReportDialog,
   type GlinkReportDialogProps,
+  type GlinkDiagnosticsProvider,
 } from "./react/GlinkReportDialog.js";
 
 export {

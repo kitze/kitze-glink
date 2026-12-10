@@ -1,6 +1,6 @@
 {
   "name": "@kitze/glink",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency TypeScript core client, observable store, and React 19 UI kit for Glink changelogs, Spotlight bug reporting, media attachments, OAuth 2.0 + PKCE account linking, 2-way claim handshakes, and themed embeds.",
   "type": "module",
   "sideEffects": false,

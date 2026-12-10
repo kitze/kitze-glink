@@ -22,6 +22,49 @@ import { XIcon } from "./icons.js";
 import { cn, resolveCategoryId } from "./utils.js";
 
 const MAX_CONTENT_LENGTH = 50_000;
+const MAX_DIAGNOSTICS_LENGTH = 16_000;
+const DIAGNOSTICS_SECTION_PREFIX = "\n\n---\nDiagnostics:\n```text\n";
+const DIAGNOSTICS_SECTION_SUFFIX = "\n```";
+const UNSAFE_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+function sanitizeDiagnosticsText(raw: string, maxLength: number): string {
+  if (maxLength <= 0) return "";
+  const normalized = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(UNSAFE_CONTROL_CHAR_RE, "")
+    .replace(/```/g, "` ` `")
+    .trim();
+  if (!normalized) return "";
+  if (normalized.length <= maxLength) {
+    return normalized;
+  }
+  const suffix = "\n…[truncated]";
+  if (maxLength <= suffix.length) {
+    return normalized.slice(0, maxLength);
+  }
+  return `${normalized.slice(0, maxLength - suffix.length).trimEnd()}${suffix}`;
+}
+
+function appendDiagnosticsToContent(
+  content: string,
+  rawDiagnostics: string,
+  maxTotalLength: number,
+): string {
+  const overhead =
+    DIAGNOSTICS_SECTION_PREFIX.length + DIAGNOSTICS_SECTION_SUFFIX.length;
+  const available = Math.min(
+    MAX_DIAGNOSTICS_LENGTH,
+    maxTotalLength - content.length - overhead,
+  );
+  if (available <= 0) {
+    return content;
+  }
+  const clean = sanitizeDiagnosticsText(rawDiagnostics, available);
+  if (!clean) {
+    return content;
+  }
+  return `${content}${DIAGNOSTICS_SECTION_PREFIX}${clean}${DIAGNOSTICS_SECTION_SUFFIX}`;
+}
 
 const FALLBACK_CATEGORIES: GlinkCategory[] = [
   { id: "bug", name: "Bug" },
@@ -29,11 +72,24 @@ const FALLBACK_CATEGORIES: GlinkCategory[] = [
   { id: "improvement", name: "Improvement" },
 ];
 
+export type GlinkDiagnosticsProvider = () =>
+  | Promise<string | null>
+  | string
+  | null;
+
 export interface GlinkReportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultCategory?: "bug" | "feature" | "improvement" | (string & {});
   collectMeta?: () => Record<string, unknown>;
+  /**
+   * Optional async diagnostics collector. Runs strictly asynchronously on submit
+   * only when the user opts in via the "Include diagnostics" checkbox. Never touches
+   * the system clipboard or blocks dialog open.
+   */
+  diagnosticsProvider?: GlinkDiagnosticsProvider;
+  /** Initial checked state for the "Include diagnostics" checkbox. @default false */
+  defaultIncludeDiagnostics?: boolean;
   onSubmitted?: (created: GlinkCreatedRequest) => void;
   theme?: GlinkThemeMode;
   className?: string;
@@ -44,6 +100,8 @@ export function GlinkReportDialog({
   onOpenChange,
   defaultCategory = "bug",
   collectMeta,
+  diagnosticsProvider,
+  defaultIncludeDiagnostics = false,
   onSubmitted,
   theme: themeProp,
   className,
@@ -93,6 +151,10 @@ export function GlinkReportDialog({
   );
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+  const [includeDiagnostics, setIncludeDiagnostics] = useState(
+    defaultIncludeDiagnostics,
+  );
+  const [collectingDiagnostics, setCollectingDiagnostics] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Inline 6-digit OTP verification state (only shown when !emailVerified && !glinkAccount)
@@ -105,6 +167,14 @@ export function GlinkReportDialog({
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const showDesktopAuth = desktopMode && needsDesktopAuth;
   const needsVerification =
@@ -124,10 +194,13 @@ export function GlinkReportDialog({
       setResendCooldown(0);
       setVerifyError(null);
       setError(null);
+      setIncludeDiagnostics(defaultIncludeDiagnostics);
+      setCollectingDiagnostics(false);
       return;
     }
     checkEmailProofExpiry();
     setCategoryId(resolveCategoryId(categories, defaultCategory));
+    setIncludeDiagnostics(defaultIncludeDiagnostics);
     setError(null);
     setVerifyError(null);
     if (desktopMode && !status && !statusLoading && !statusError) {
@@ -136,6 +209,7 @@ export function GlinkReportDialog({
   }, [
     open,
     defaultCategory,
+    defaultIncludeDiagnostics,
     categories,
     clearUploads,
     checkEmailProofExpiry,
@@ -221,7 +295,7 @@ export function GlinkReportDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (checkEmailProofExpiry()) return;
-    if (authBlocked || submitting || uploading) return;
+    if (authBlocked || submitting || collectingDiagnostics || uploading) return;
 
     const trimmedTitle = title.trim();
     const trimmedContent = content.trim();
@@ -240,25 +314,52 @@ export function GlinkReportDialog({
 
     setError(null);
     try {
+      let finalContent = trimmedContent;
+      if (diagnosticsProvider && includeDiagnostics) {
+        setCollectingDiagnostics(true);
+        try {
+          const rawDiagnostics = await Promise.resolve().then(() =>
+            diagnosticsProvider(),
+          );
+          if (typeof rawDiagnostics === "string" && rawDiagnostics.trim()) {
+            finalContent = appendDiagnosticsToContent(
+              trimmedContent,
+              rawDiagnostics,
+              MAX_CONTENT_LENGTH,
+            );
+          }
+        } catch {
+          // Diagnostics collection failures must never block report submission
+        } finally {
+          if (mountedRef.current) {
+            setCollectingDiagnostics(false);
+          }
+        }
+      }
+
       const meta = collectMeta ? collectMeta() : undefined;
       const created = await createRequest({
         title: trimmedTitle,
-        content: trimmedContent,
+        content: finalContent,
         categoryId: usingRealCategories ? categoryId : undefined,
         imageIds: readyImageIds.length > 0 ? readyImageIds : undefined,
         meta,
         emailProof: emailProof ?? undefined,
       });
 
-      setTitle("");
-      setContent("");
-      clearUploads();
+      if (mountedRef.current) {
+        setTitle("");
+        setContent("");
+        clearUploads();
+      }
       onSubmitted?.(created);
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to submit request.",
-      );
+      if (mountedRef.current) {
+        setError(
+          err instanceof Error ? err.message : "Failed to submit request.",
+        );
+      }
     }
   };
 
@@ -418,8 +519,20 @@ export function GlinkReportDialog({
               uploads={uploads}
               onAddFiles={(files) => void uploadFiles(files)}
               onRemove={removeUpload}
-              disabled={submitting || authBlocked}
+              disabled={submitting || collectingDiagnostics || authBlocked}
             />
+
+            {diagnosticsProvider && (
+              <label className="glink-diagnostics-toggle">
+                <input
+                  type="checkbox"
+                  checked={includeDiagnostics}
+                  onChange={(e) => setIncludeDiagnostics(e.target.checked)}
+                  disabled={submitting || collectingDiagnostics || authBlocked}
+                />
+                <span>Include diagnostics</span>
+              </label>
+            )}
 
             {(error || uploadError) && (
               <div className="glink-alert glink-alert-error" role="alert">
@@ -449,16 +562,19 @@ export function GlinkReportDialog({
                 disabled={
                   authBlocked ||
                   submitting ||
+                  collectingDiagnostics ||
                   uploading ||
                   !title.trim() ||
                   !content.trim()
                 }
               >
-                {submitting
-                  ? "Submitting…"
-                  : uploading
-                    ? "Uploading…"
-                    : "Submit"}
+                {collectingDiagnostics
+                  ? "Collecting diagnostics…"
+                  : submitting
+                    ? "Submitting…"
+                    : uploading
+                      ? "Uploading…"
+                      : "Submit"}
               </button>
             </div>
           </div>

@@ -1,4 +1,8 @@
-import { isAllowedRemoteUrl } from "./embed.js";
+import {
+  isAllowedRemoteUrl,
+  validateGlinkScopeToken,
+  validateGlinkVisibilityMode,
+} from "./embed.js";
 import {
   GlinkApiError,
   type GlinkChangelogsResponse,
@@ -12,6 +16,7 @@ import {
   type GlinkEmbedKind,
   type GlinkEmbedTheme,
   type GlinkEmbedUrlResponse,
+  type GlinkListChangelogsOptions,
   type GlinkOkCountResponse,
   type GlinkOkResponse,
   type GlinkRequestsResponse,
@@ -22,6 +27,7 @@ import {
   type GlinkUploadInitResponse,
   type GlinkVerifyConfirm,
   type GlinkVerifyStart,
+  type GlinkVisibilityMode,
 } from "./types.js";
 
 export const GLINK_ALLOWED_IMAGE_TYPES = [
@@ -124,6 +130,10 @@ export interface GlinkEmbedUrlQuery {
   versionTo?: string;
   theme?: GlinkEmbedTheme;
   backgroundColor?: string;
+  channel?: string;
+  app?: string;
+  mode?: GlinkVisibilityMode;
+  switcher?: boolean;
   authenticated?: boolean;
   /** Compatibility alias for `authenticated`. */
   mintSession?: boolean;
@@ -134,10 +144,12 @@ export interface GlinkEmbedUrlQuery {
 export interface GlinkClient {
   readonly baseUrl: string;
   getStatus(signal?: AbortSignal): Promise<GlinkStatus>;
-  getChangelogs(options?: {
-    limit?: number;
-    signal?: AbortSignal;
-  }): Promise<GlinkChangelogsResponse>;
+  getChangelogs(
+    options?: GlinkListChangelogsOptions,
+  ): Promise<GlinkChangelogsResponse>;
+  listChangelogs(
+    options?: GlinkListChangelogsOptions,
+  ): Promise<GlinkChangelogsResponse>;
   markChangelogsSeen(ids?: string[]): Promise<GlinkOkCountResponse>;
   markChangelogsRead(ids?: string[]): Promise<GlinkOkCountResponse>;
   markChangelogsUnread(ids: string[]): Promise<GlinkOkCountResponse>;
@@ -301,6 +313,30 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     return (await res.json()) as T;
   }
 
+  function fetchChangelogsList(
+    opts?: GlinkListChangelogsOptions,
+  ): Promise<GlinkChangelogsResponse> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) {
+      params.set("limit", String(opts.limit));
+    }
+    if (opts?.channel !== undefined && opts.channel.trim() !== "") {
+      params.set("channel", validateGlinkScopeToken(opts.channel, "channel"));
+    }
+    if (opts?.app !== undefined && opts.app.trim() !== "") {
+      params.set("app", validateGlinkScopeToken(opts.app, "app"));
+    }
+    const mode = opts?.mode ?? opts?.visibilityMode;
+    if (mode !== undefined) {
+      params.set("mode", validateGlinkVisibilityMode(mode));
+    }
+    const query = params.toString();
+    return requestJson<GlinkChangelogsResponse>(
+      query ? `/changelogs?${query}` : "/changelogs",
+      { signal: opts?.signal },
+    );
+  }
+
   const client: GlinkClient = {
     baseUrl,
 
@@ -309,15 +345,11 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     },
 
     getChangelogs(opts) {
-      const params = new URLSearchParams();
-      if (opts?.limit !== undefined) {
-        params.set("limit", String(opts.limit));
-      }
-      const query = params.toString();
-      return requestJson<GlinkChangelogsResponse>(
-        query ? `/changelogs?${query}` : "/changelogs",
-        { signal: opts?.signal },
-      );
+      return fetchChangelogsList(opts);
+    },
+
+    listChangelogs(opts) {
+      return fetchChangelogsList(opts);
     },
 
     markChangelogsSeen(ids) {
@@ -534,6 +566,18 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
       if (query.versionTo) params.set("versionTo", query.versionTo);
       if (query.theme) params.set("theme", query.theme);
       if (query.backgroundColor) params.set("backgroundColor", query.backgroundColor);
+      if (query.channel !== undefined && query.channel.trim() !== "") {
+        params.set("channel", validateGlinkScopeToken(query.channel, "channel"));
+      }
+      if (query.app !== undefined && query.app.trim() !== "") {
+        params.set("app", validateGlinkScopeToken(query.app, "app"));
+      }
+      if (query.mode !== undefined) {
+        params.set("mode", validateGlinkVisibilityMode(query.mode));
+      }
+      if (query.switcher !== undefined) {
+        params.set("switcher", query.switcher ? "true" : "false");
+      }
       const shouldAuth = query.authenticated ?? query.mintSession ?? false;
       params.set("authenticated", shouldAuth ? "1" : "0");
       if (query.mintSession !== undefined) {

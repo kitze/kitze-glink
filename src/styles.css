@@ -1090,6 +1090,28 @@
   color: var(--glink-fg);
 }
 
+/* Diagnostics opt-in toggle */
+.glink-diagnostics-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--glink-fg-muted);
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}
+
+.glink-diagnostics-toggle input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--glink-accent);
+}
+
+.glink-diagnostics-toggle:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Claim list */
 .glink-claim-list {
   display: flex;

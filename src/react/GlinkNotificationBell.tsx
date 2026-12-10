@@ -13,7 +13,10 @@ import {
 import { useDialogFocus } from "./focus.js";
 import { GlinkClaimModal } from "./GlinkClaimModal.js";
 import { GlinkDesktopAuthPanel } from "./GlinkDesktopAuthPanel.js";
-import { GlinkReportDialog } from "./GlinkReportDialog.js";
+import {
+  GlinkReportDialog,
+  type GlinkDiagnosticsProvider,
+} from "./GlinkReportDialog.js";
 import { GlinkThreadView } from "./GlinkThreadView.js";
 import {
   BellIcon,
@@ -36,6 +39,8 @@ export interface GlinkNotificationBellProps {
   onTabChange?: (tab: GlinkBellTab) => void;
   onOpenReport?: (category?: string) => void;
   collectMeta?: () => Record<string, unknown>;
+  diagnosticsProvider?: GlinkDiagnosticsProvider;
+  defaultIncludeDiagnostics?: boolean;
   align?: "left" | "right";
   theme?: GlinkThemeMode;
   className?: string;
@@ -52,6 +57,8 @@ export function GlinkNotificationBell({
   onTabChange,
   onOpenReport,
   collectMeta,
+  diagnosticsProvider,
+  defaultIncludeDiagnostics,
   align = "right",
   theme: themeProp,
   className,
@@ -777,6 +784,8 @@ export function GlinkNotificationBell({
           open={internalReportOpen}
           onOpenChange={setInternalReportOpen}
           collectMeta={collectMeta}
+          diagnosticsProvider={diagnosticsProvider}
+          defaultIncludeDiagnostics={defaultIncludeDiagnostics}
           theme={resolvedTheme}
         />
       )}

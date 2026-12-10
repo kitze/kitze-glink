@@ -1,6 +1,10 @@
 import type { GlinkDesktopClient } from "../desktop.js";
 import { createGlinkClient, type GlinkClient, type GlinkClientOptions } from "./client.js";
 import {
+  validateGlinkScopeToken,
+  validateGlinkVisibilityMode,
+} from "./embed.js";
+import {
   GlinkApiError,
   type GlinkChangelog,
   type GlinkClaimConfirmResult,
@@ -11,6 +15,7 @@ import {
   type GlinkCreateRequestInput,
   type GlinkDesktopAuthConfirmInput,
   type GlinkDesktopAuthSession,
+  type GlinkListChangelogsOptions,
   type GlinkOAuthPopupResult,
   type GlinkRequestListItem,
   type GlinkRequestStatusFilter,
@@ -18,6 +23,7 @@ import {
   type GlinkThread,
   type GlinkVerifyConfirm,
   type GlinkVerifyStart,
+  type GlinkVisibilityMode,
 } from "./types.js";
 
 export interface GlinkLoadingState {
@@ -37,6 +43,9 @@ export interface GlinkErrorState {
 
 export interface GlinkSnapshot {
   status: GlinkStatus | null;
+  channel: string | null;
+  app: string | null;
+  visibilityMode: GlinkVisibilityMode | null;
   changelogs: GlinkChangelog[];
   changelogsLoaded: boolean;
   unseenChangelogsCount: number;
@@ -75,6 +84,12 @@ export interface GlinkStoreOptions extends GlinkClientOptions {
    * Automatically inherited from `client.openExternalUrl` in desktop mode.
    */
   openExternalUrl?: (url: string) => Promise<void> | void;
+  /** Optional release channel slug scoped on changelog queries. */
+  channel?: string;
+  /** Optional product/app slug scoped on changelog queries. */
+  app?: string;
+  /** Optional release channel visibility mode (`cumulative` | `exact`). */
+  visibilityMode?: GlinkVisibilityMode;
 }
 
 export interface GlinkConnectPopupOptions {
@@ -135,9 +150,18 @@ function setCachedThread(
   return next;
 }
 
-function createInitialSnapshot(): GlinkSnapshot {
+function createInitialSnapshot(
+  scope: {
+    channel?: string | null;
+    app?: string | null;
+    visibilityMode?: GlinkVisibilityMode | null;
+  } = {},
+): GlinkSnapshot {
   return {
     status: null,
+    channel: scope.channel ?? null,
+    app: scope.app ?? null,
+    visibilityMode: scope.visibilityMode ?? null,
     changelogs: [],
     changelogsLoaded: false,
     unseenChangelogsCount: 0,
@@ -170,6 +194,22 @@ function createInitialSnapshot(): GlinkSnapshot {
 }
 
 const SERVER_SNAPSHOT: GlinkSnapshot = Object.freeze(createInitialSnapshot());
+
+function normalizeOptionalScopeToken(
+  value: string | null | undefined,
+  label: string,
+): string | null {
+  if (value === null || value === undefined) return null;
+  if (value.trim() === "") return null;
+  return validateGlinkScopeToken(value, label);
+}
+
+function normalizeOptionalVisibilityMode(
+  value: GlinkVisibilityMode | null | undefined,
+): GlinkVisibilityMode | null {
+  if (value === null || value === undefined) return null;
+  return validateGlinkVisibilityMode(value);
+}
 
 export class GlinkStore {
   readonly client: GlinkClient;
@@ -204,6 +244,50 @@ export class GlinkStore {
     this.pollIntervalMs = options.pollIntervalMs ?? 60_000;
     this.refreshOnFocus = options.refreshOnFocus ?? true;
     this.focusRefreshThrottleMs = options.focusRefreshThrottleMs ?? 15_000;
+    this.snapshot = createInitialSnapshot({
+      channel: normalizeOptionalScopeToken(options.channel, "channel"),
+      app: normalizeOptionalScopeToken(options.app, "app"),
+      visibilityMode: normalizeOptionalVisibilityMode(options.visibilityMode),
+    });
+  }
+
+  /** Updates the active release channel scope and invalidates loaded changelogs if changed. */
+  setChannel(channel: string | null | undefined): void {
+    const normalized = normalizeOptionalScopeToken(channel, "channel");
+    if (normalized === this.snapshot.channel) return;
+    this.changelogsSeq++;
+    this.setSnapshot((prev) => ({
+      ...prev,
+      channel: normalized,
+      changelogsLoaded: false,
+      errors: { ...prev.errors, changelogs: null },
+    }));
+  }
+
+  /** Updates the active app scope and invalidates loaded changelogs if changed. */
+  setApp(app: string | null | undefined): void {
+    const normalized = normalizeOptionalScopeToken(app, "app");
+    if (normalized === this.snapshot.app) return;
+    this.changelogsSeq++;
+    this.setSnapshot((prev) => ({
+      ...prev,
+      app: normalized,
+      changelogsLoaded: false,
+      errors: { ...prev.errors, changelogs: null },
+    }));
+  }
+
+  /** Updates the active release channel visibility mode and invalidates loaded changelogs if changed. */
+  setVisibilityMode(mode: GlinkVisibilityMode | null | undefined): void {
+    const normalized = normalizeOptionalVisibilityMode(mode);
+    if (normalized === this.snapshot.visibilityMode) return;
+    this.changelogsSeq++;
+    this.setSnapshot((prev) => ({
+      ...prev,
+      visibilityMode: normalized,
+      changelogsLoaded: false,
+      errors: { ...prev.errors, changelogs: null },
+    }));
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -397,11 +481,38 @@ export class GlinkStore {
     }
   }
 
-  async fetchChangelogs(options?: {
-    limit?: number;
-    signal?: AbortSignal;
-  }): Promise<GlinkChangelog[]> {
+  async fetchChangelogs(
+    options?: GlinkListChangelogsOptions,
+  ): Promise<GlinkChangelog[]> {
     const seq = ++this.changelogsSeq;
+    const channel =
+      options?.channel !== undefined
+        ? options.channel
+        : (this.snapshot.channel ?? undefined);
+    const app =
+      options?.app !== undefined
+        ? options.app
+        : (this.snapshot.app ?? undefined);
+    const mode =
+      options?.mode ??
+      options?.visibilityMode ??
+      (this.snapshot.visibilityMode ?? undefined);
+
+    const requestOptions: GlinkListChangelogsOptions | undefined =
+      options?.limit !== undefined ||
+      channel !== undefined ||
+      app !== undefined ||
+      mode !== undefined ||
+      options?.signal !== undefined
+        ? {
+            limit: options?.limit,
+            channel,
+            app,
+            mode,
+            signal: options?.signal,
+          }
+        : undefined;
+
     this.setSnapshot((prev) => ({
       ...prev,
       loading: { ...prev.loading, changelogs: true },
@@ -409,7 +520,11 @@ export class GlinkStore {
     }));
 
     try {
-      const res = await this.client.getChangelogs(options);
+      const fetchFn =
+        typeof this.client.listChangelogs === "function"
+          ? this.client.listChangelogs
+          : this.client.getChangelogs;
+      const res = await fetchFn(requestOptions);
       if (seq !== this.changelogsSeq) {
         return res.changelogs;
       }

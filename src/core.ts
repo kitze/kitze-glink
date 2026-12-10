@@ -15,11 +15,22 @@ export {
 } from "./core/client.js";
 
 export {
+  buildEmbedUrl,
   buildGlinkEmbedUrl,
   extractOrigin,
   isAllowedRemoteUrl,
   isSafeMediaOrLinkUrl,
+  validateGlinkScopeToken,
+  validateGlinkVisibilityMode,
 } from "./core/embed.js";
+
+export {
+  buildWidgetScriptTag,
+  mountGlinkWidget,
+  type GlinkWidgetOptions,
+  type GlinkMountWidgetOptions,
+  type GlinkMountedWidget,
+} from "./core/widget.js";
 
 export {
   GlinkStore,
@@ -40,6 +51,8 @@ export {
   type GlinkChangelogEntry,
   type GlinkChangelogMedia,
   type GlinkChangelogsResponse,
+  type GlinkListChangelogsOptions,
+  type GlinkVisibilityMode,
   type GlinkRequestListItem,
   type GlinkRequestsResponse,
   type GlinkRequestStatusFilter,

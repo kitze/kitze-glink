@@ -1,8 +1,50 @@
-import type { GlinkEmbedOptions } from "./types.js";
+import {
+  GlinkApiError,
+  type GlinkEmbedOptions,
+  type GlinkVisibilityMode,
+} from "./types.js";
 
 const DEFAULT_GLINK_BASE_URL = "https://glink.so";
 
 const LOCAL_DEV_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+const SAFE_SCOPE_TOKEN_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * Strictly validates a release channel, app, username, or project slug token.
+ * Must match `^[A-Za-z0-9._-]{1,64}$` and cannot be `.` or `..`.
+ */
+export function validateGlinkScopeToken(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    !SAFE_SCOPE_TOKEN_RE.test(trimmed)
+  ) {
+    throw new GlinkApiError(
+      `Invalid Glink ${label} "${value}". Must match ^[A-Za-z0-9._-]{1,64}$.`,
+      400,
+      `INVALID_${label.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Strictly validates a release channel visibility mode (`"cumulative"` | `"exact"`).
+ */
+export function validateGlinkVisibilityMode(value: string): GlinkVisibilityMode {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "cumulative" || normalized === "exact") {
+    return normalized;
+  }
+  throw new GlinkApiError(
+    `Invalid Glink visibility mode "${value}". Expected "cumulative" or "exact".`,
+    400,
+    "INVALID_VISIBILITY_MODE",
+  );
+}
 
 /**
  * Validates that a remote URL uses `https:` (or `http:` strictly for local dev
@@ -100,10 +142,27 @@ export function buildGlinkEmbedUrl(options: GlinkEmbedOptions): string {
   if (options.activationId) {
     params.set("activationId", options.activationId);
   }
+  if (options.kind === "widget") {
+    if (options.channel !== undefined && options.channel.trim() !== "") {
+      params.set("channel", validateGlinkScopeToken(options.channel, "channel"));
+    }
+    if (options.app !== undefined && options.app.trim() !== "") {
+      params.set("app", validateGlinkScopeToken(options.app, "app"));
+    }
+    if (options.mode !== undefined) {
+      params.set("mode", validateGlinkVisibilityMode(options.mode));
+    }
+    if (options.switcher !== undefined) {
+      params.set("switcher", options.switcher ? "true" : "false");
+    }
+  }
 
   const query = params.toString();
   return query ? `${baseUrl}${path}?${query}` : `${baseUrl}${path}`;
 }
+
+/** Alias for `buildGlinkEmbedUrl`. */
+export const buildEmbedUrl = buildGlinkEmbedUrl;
 
 export function extractOrigin(url: string): string | null {
   try {
