@@ -1,6 +1,6 @@
 {
   "name": "@kitze/glink",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-dependency TypeScript core client, observable store, and React 19 UI kit for Glink changelogs, Spotlight bug reporting, media attachments, OAuth 2.0 + PKCE account linking, 2-way claim handshakes, and themed embeds.",
   "type": "module",
   "sideEffects": false,
@@ -71,7 +71,7 @@
   },
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsup && node -e \"require('fs').copyFileSync('src/styles.css', 'dist/styles.css')\"",
-    "prepare": "npm run build",
+    "prepare": "node -e \"if (!require('fs').existsSync('dist/index.js')) require('child_process').execSync('npm run build', { stdio: 'inherit' })\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
