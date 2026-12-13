@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+} from "react";
+import { createPortal } from "react-dom";
 import { isGlinkVideoMime } from "../core/client.js";
 import { isAllowedRemoteUrl, isSafeMediaOrLinkUrl } from "../core/embed.js";
 import {
@@ -23,12 +34,41 @@ import {
   CheckCheckIcon,
   CheckIcon,
   ExternalLinkIcon,
+  MegaphoneIcon,
   MessageSquareIcon,
   PlusIcon,
+  XIcon,
 } from "./icons.js";
 import { cn, formatRelativeDate, formatUnreadReason } from "./utils.js";
 
 export type GlinkBellTab = "changelogs" | "requests";
+
+export type GlinkUpdatesBadgeMode = "dot" | "count" | "none";
+
+export type GlinkUpdatesPlacement =
+  | "bottom-start"
+  | "bottom-end"
+  | "top-start"
+  | "top-end"
+  | "right-start"
+  | "right-end"
+  | "left-start"
+  | "left-end";
+
+export type GlinkUpdatesPresentation = "auto" | "popover" | "sheet";
+
+export interface GlinkUpdatesTriggerState {
+  open: boolean;
+  totalUnread: number;
+  unreadChangelogs: number;
+  unreadRequests: number;
+  hasUnread: boolean;
+}
+
+export type GlinkUpdatesTriggerProps =
+  ButtonHTMLAttributes<HTMLButtonElement> & {
+    ref: Ref<HTMLButtonElement>;
+  };
 
 export interface GlinkNotificationBellProps {
   defaultOpen?: boolean;
@@ -46,13 +86,152 @@ export interface GlinkNotificationBellProps {
   className?: string;
   buttonClassName?: string;
   popoverClassName?: string;
+  icon?: ReactNode;
+  label?: ReactNode;
+  ariaLabel?: string;
+  badge?: GlinkUpdatesBadgeMode;
+  placement?: GlinkUpdatesPlacement;
+  presentation?: GlinkUpdatesPresentation;
+  sideOffset?: number;
+  collisionPadding?: number;
+  portalContainer?: HTMLElement | null;
+  renderTrigger?: (
+    state: GlinkUpdatesTriggerState,
+    triggerProps: GlinkUpdatesTriggerProps,
+  ) => ReactElement;
 }
 
-export function GlinkNotificationBell({
+export type GlinkUpdatesProps = GlinkNotificationBellProps;
+
+const MOBILE_SHEET_BREAKPOINT = 640;
+const DEFAULT_SIDE_OFFSET = 12;
+const DEFAULT_COLLISION_PADDING = 16;
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function getIsNarrowViewport(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.innerWidth < MOBILE_SHEET_BREAKPOINT
+  );
+}
+
+function buildUnreadAriaLabel(
+  base: string,
+  totalUnread: number,
+  unreadChangelogs: number,
+  unreadRequests: number,
+): string {
+  if (totalUnread <= 0) return base;
+  const parts: string[] = [];
+  if (unreadChangelogs > 0) {
+    parts.push(
+      `${unreadChangelogs} unread ${unreadChangelogs === 1 ? "update" : "updates"}`,
+    );
+  }
+  if (unreadRequests > 0) {
+    parts.push(
+      `${unreadRequests} unread ${unreadRequests === 1 ? "request" : "requests"}`,
+    );
+  }
+  if (parts.length === 0) {
+    return `${base}, ${totalUnread} unread`;
+  }
+  return `${base}, ${parts.join(", ")}`;
+}
+
+function computePortaledPopoverPosition(
+  triggerRect: DOMRect,
+  popoverRect: DOMRect,
+  placement: GlinkUpdatesPlacement,
+  sideOffset: number,
+  collisionPadding: number,
+): { top: number; left: number } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+
+  const popWidth =
+    popoverRect.width > 0
+      ? popoverRect.width
+      : Math.min(380, Math.max(200, vw - collisionPadding * 2));
+  const popHeight =
+    popoverRect.height > 0
+      ? popoverRect.height
+      : Math.min(560, Math.max(200, vh - collisionPadding * 2));
+
+  const [rawSide, alignment] = placement.split("-") as [
+    "bottom" | "top" | "right" | "left",
+    "start" | "end",
+  ];
+
+  let side = rawSide;
+  if (
+    side === "right" &&
+    triggerRect.right + sideOffset + popWidth > vw - collisionPadding &&
+    triggerRect.left - sideOffset - popWidth >= collisionPadding
+  ) {
+    side = "left";
+  } else if (
+    side === "left" &&
+    triggerRect.left - sideOffset - popWidth < collisionPadding &&
+    triggerRect.right + sideOffset + popWidth <= vw - collisionPadding
+  ) {
+    side = "right";
+  } else if (
+    side === "bottom" &&
+    triggerRect.bottom + sideOffset + popHeight > vh - collisionPadding &&
+    triggerRect.top - sideOffset - popHeight >= collisionPadding
+  ) {
+    side = "top";
+  } else if (
+    side === "top" &&
+    triggerRect.top - sideOffset - popHeight < collisionPadding &&
+    triggerRect.bottom + sideOffset + popHeight <= vh - collisionPadding
+  ) {
+    side = "bottom";
+  }
+
+  let top = collisionPadding;
+  let left = collisionPadding;
+
+  if (side === "bottom") {
+    top = triggerRect.bottom + sideOffset;
+    left =
+      alignment === "start" ? triggerRect.left : triggerRect.right - popWidth;
+  } else if (side === "top") {
+    top = triggerRect.top - sideOffset - popHeight;
+    left =
+      alignment === "start" ? triggerRect.left : triggerRect.right - popWidth;
+  } else if (side === "right") {
+    left = triggerRect.right + sideOffset;
+    top =
+      alignment === "start" ? triggerRect.top : triggerRect.bottom - popHeight;
+  } else {
+    left = triggerRect.left - sideOffset - popWidth;
+    top =
+      alignment === "start" ? triggerRect.top : triggerRect.bottom - popHeight;
+  }
+
+  const maxLeft = Math.max(collisionPadding, vw - collisionPadding - popWidth);
+  const maxTop = Math.max(collisionPadding, vh - collisionPadding - popHeight);
+
+  return {
+    left: Math.round(Math.min(Math.max(left, collisionPadding), maxLeft)),
+    top: Math.round(Math.min(Math.max(top, collisionPadding), maxTop)),
+  };
+}
+
+interface GlinkUpdatesSurfaceProps extends GlinkNotificationBellProps {
+  variant: "bell" | "updates";
+}
+
+function GlinkUpdatesSurface({
+  variant,
   defaultOpen = false,
   open: controlledOpen,
   onOpenChange,
-  defaultTab = "changelogs",
+  defaultTab,
   activeTab: controlledTab,
   onTabChange,
   onOpenReport,
@@ -64,7 +243,20 @@ export function GlinkNotificationBell({
   className,
   buttonClassName,
   popoverClassName,
-}: GlinkNotificationBellProps) {
+  icon,
+  label,
+  ariaLabel,
+  badge,
+  placement,
+  presentation,
+  sideOffset = DEFAULT_SIDE_OFFSET,
+  collisionPadding = DEFAULT_COLLISION_PADDING,
+  portalContainer,
+  renderTrigger,
+}: GlinkUpdatesSurfaceProps) {
+  const isUpdates = variant === "updates";
+  const hasLabel = label !== undefined && label !== null && label !== false;
+
   const {
     store,
     theme: providerTheme,
@@ -114,6 +306,62 @@ export function GlinkNotificationBell({
   } = useGlinkAccount();
 
   const resolvedTheme = themeProp ?? providerTheme;
+  const effectiveBadge: GlinkUpdatesBadgeMode =
+    badge ?? (isUpdates ? "dot" : "count");
+  const effectivePresentationMode: GlinkUpdatesPresentation =
+    presentation ?? (isUpdates ? "auto" : "popover");
+
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
+    getIsNarrowViewport,
+  );
+
+  useEffect(() => {
+    if (
+      effectivePresentationMode !== "auto" ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    const updateViewport = () => {
+      setIsNarrowViewport(getIsNarrowViewport());
+    };
+    updateViewport();
+    window.addEventListener("resize", updateViewport);
+    return () => {
+      window.removeEventListener("resize", updateViewport);
+    };
+  }, [effectivePresentationMode]);
+
+  const resolvedPresentation: "popover" | "sheet" =
+    effectivePresentationMode === "sheet"
+      ? "sheet"
+      : effectivePresentationMode === "popover"
+        ? "popover"
+        : isNarrowViewport
+          ? "sheet"
+          : "popover";
+
+  const effectivePlacement: GlinkUpdatesPlacement | undefined =
+    placement ??
+    (hasLabel
+      ? "right-end"
+      : isUpdates
+        ? align === "left"
+          ? "bottom-start"
+          : "bottom-end"
+        : undefined);
+
+  const shouldPortal = Boolean(
+    isUpdates ||
+      effectivePlacement !== undefined ||
+      resolvedPresentation === "sheet" ||
+      portalContainer !== undefined,
+  );
+
+  const portalTarget: HTMLElement | null = shouldPortal
+    ? (portalContainer ??
+      (typeof document !== "undefined" ? document.body : null))
+    : null;
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isOpen = controlledOpen ?? uncontrolledOpen;
@@ -125,13 +373,24 @@ export function GlinkNotificationBell({
     [controlledOpen, onOpenChange],
   );
 
-  const [uncontrolledTab, setUncontrolledTab] =
-    useState<GlinkBellTab>(defaultTab);
+  const [uncontrolledTab, setUncontrolledTab] = useState<GlinkBellTab>(
+    defaultTab ?? "changelogs",
+  );
   const tab = controlledTab ?? uncontrolledTab;
-  const setTab = (next: GlinkBellTab) => {
-    if (controlledTab === undefined) setUncontrolledTab(next);
-    onTabChange?.(next);
-  };
+  const userSelectedTabRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const smartTabResolvedForOpenRef = useRef(false);
+
+  const setTab = useCallback(
+    (next: GlinkBellTab, fromUser = false) => {
+      if (fromUser) {
+        userSelectedTabRef.current = true;
+      }
+      if (controlledTab === undefined) setUncontrolledTab(next);
+      onTabChange?.(next);
+    },
+    [controlledTab, onTabChange],
+  );
 
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(
     null,
@@ -142,6 +401,10 @@ export function GlinkNotificationBell({
   const [disconnecting, setDisconnecting] = useState(false);
   const [signingOutDesktop, setSigningOutDesktop] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
+  const [popoverCoords, setPopoverCoords] = useState<{
+    top: number;
+    left: number;
+  }>({ top: collisionPadding, left: collisionPadding });
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -159,15 +422,129 @@ export function GlinkNotificationBell({
     paused: internalReportOpen || claimOpen,
   });
 
-  // Close popover on outside click or Escape (unless a child modal is open)
+  // Smart initial tab for GlinkUpdates when uncontrolled & defaultTab is not explicitly forced:
+  // If unreadRequests > 0 when opening (or when status first resolves while open before user switches tabs),
+  // default to "requests"; otherwise "changelogs".
+  useEffect(() => {
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+
+    if (!isOpen) {
+      userSelectedTabRef.current = false;
+      smartTabResolvedForOpenRef.current = false;
+      return;
+    }
+
+    if (!isUpdates || controlledTab !== undefined || defaultTab !== undefined) {
+      return;
+    }
+
+    if (justOpened && !userSelectedTabRef.current) {
+      if (status) {
+        smartTabResolvedForOpenRef.current = true;
+        setUncontrolledTab(unreadRequests > 0 ? "requests" : "changelogs");
+      } else {
+        smartTabResolvedForOpenRef.current = false;
+      }
+      return;
+    }
+
+    if (
+      status &&
+      !smartTabResolvedForOpenRef.current &&
+      !userSelectedTabRef.current
+    ) {
+      smartTabResolvedForOpenRef.current = true;
+      setUncontrolledTab(unreadRequests > 0 ? "requests" : "changelogs");
+    }
+  }, [isOpen, isUpdates, controlledTab, defaultTab, status, unreadRequests]);
+
+  // Dynamic positioning for portaled desktop popover
+  const updatePopoverPosition = useCallback(() => {
+    if (
+      !isOpen ||
+      !shouldPortal ||
+      resolvedPresentation !== "popover" ||
+      !triggerRef.current ||
+      !popoverRef.current ||
+      !effectivePlacement
+    ) {
+      return;
+    }
+    const next = computePortaledPopoverPosition(
+      triggerRef.current.getBoundingClientRect(),
+      popoverRef.current.getBoundingClientRect(),
+      effectivePlacement,
+      sideOffset,
+      collisionPadding,
+    );
+    setPopoverCoords((prev) =>
+      prev.top === next.top && prev.left === next.left ? prev : next,
+    );
+  }, [
+    isOpen,
+    shouldPortal,
+    resolvedPresentation,
+    effectivePlacement,
+    sideOffset,
+    collisionPadding,
+  ]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!isOpen || !shouldPortal || resolvedPresentation !== "popover") {
+      return;
+    }
+    updatePopoverPosition();
+
+    const handleReposition = () => {
+      updatePopoverPosition();
+    };
+
+    window.addEventListener("resize", handleReposition);
+    window.addEventListener("scroll", handleReposition, {
+      capture: true,
+      passive: true,
+    });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && popoverRef.current) {
+      resizeObserver = new ResizeObserver(handleReposition);
+      resizeObserver.observe(popoverRef.current);
+    }
+
+    return () => {
+      window.removeEventListener("resize", handleReposition);
+      window.removeEventListener("scroll", handleReposition, { capture: true });
+      resizeObserver?.disconnect();
+    };
+  }, [
+    isOpen,
+    shouldPortal,
+    resolvedPresentation,
+    updatePopoverPosition,
+    tab,
+    selectedRequestId,
+    changelogs.length,
+    requests.length,
+  ]);
+
+  // Close popover/sheet on outside click or Escape (unless a child modal is open)
   useEffect(() => {
     if (!isOpen || isDisabled) return;
 
     const handlePointerDown = (e: MouseEvent) => {
       if (internalReportOpen || claimOpen) return;
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (rootRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (
+        target instanceof Element &&
+        target.closest('[data-glink-portal-dialog="true"]')
+      ) {
+        return;
       }
+      setOpen(false);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -280,6 +657,30 @@ export function GlinkNotificationBell({
     markChangelogsSeen,
   ]);
 
+  const handleToggleOpen = useCallback(() => {
+    const next = !isOpen;
+    if (
+      next &&
+      isUpdates &&
+      controlledTab === undefined &&
+      defaultTab === undefined &&
+      status
+    ) {
+      userSelectedTabRef.current = false;
+      smartTabResolvedForOpenRef.current = true;
+      setUncontrolledTab(unreadRequests > 0 ? "requests" : "changelogs");
+    }
+    setOpen(next);
+  }, [
+    isOpen,
+    isUpdates,
+    controlledTab,
+    defaultTab,
+    status,
+    unreadRequests,
+    setOpen,
+  ]);
+
   const handleOpenReport = () => {
     if (onOpenReport) {
       onOpenReport();
@@ -340,502 +741,596 @@ export function GlinkNotificationBell({
     return null;
   }
 
-  return (
-    <div
-      ref={rootRef}
-      className={cn("glink-bell-root", className)}
-      data-glink-theme={resolvedTheme}
-    >
-      <button
-        ref={triggerRef}
-        type="button"
-        className={cn("glink-bell-trigger", buttonClassName)}
-        onClick={() => setOpen(!isOpen)}
-        aria-label={
-          totalUnread > 0
-            ? `Notifications (${totalUnread} unread)`
-            : "Notifications"
-        }
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
-      >
-        <BellIcon size={17} />
-        {badgeText && (
-          <span className="glink-bell-badge" data-testid="glink-bell-badge">
-            {badgeText}
-          </span>
-        )}
-      </button>
+  const baseAriaLabel =
+    ariaLabel ?? (isUpdates ? "Updates & feedback" : "Notifications");
+  const triggerAriaLabel =
+    isUpdates || ariaLabel !== undefined
+      ? buildUnreadAriaLabel(
+          baseAriaLabel,
+          totalUnread,
+          unreadChangelogs,
+          unreadRequests,
+        )
+      : totalUnread > 0
+        ? `Notifications (${totalUnread} unread)`
+        : "Notifications";
 
-      {isOpen && (
-        <div
-          ref={popoverRef}
-          tabIndex={-1}
-          className={cn(
-            "glink-popover",
-            align === "left" ? "glink-popover-left" : "glink-popover-right",
-            popoverClassName,
-          )}
-          role="dialog"
-          aria-label="Glink notifications"
-        >
-          <div className="glink-popover-header">
-            <div className="glink-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "changelogs"}
-                className={cn(
-                  "glink-tab",
-                  tab === "changelogs" && "glink-tab-active",
-                )}
-                onClick={() => {
-                  setTab("changelogs");
-                  setSelectedRequestId(null);
-                }}
-              >
-                <span>What&apos;s new</span>
-                {unreadChangelogs > 0 && (
-                  <span className="glink-tab-count">{unreadChangelogs}</span>
-                )}
-              </button>
+  const dialogAriaLabel =
+    ariaLabel ?? (isUpdates ? "Updates & feedback" : "Glink notifications");
+  const requestsTabLabel = isUpdates ? "My requests" : "Requests";
+  const reportButtonLabel = isUpdates ? "Send feedback" : "Report";
+  const resolvedIcon =
+    icon !== undefined ? (
+      icon
+    ) : isUpdates ? (
+      <MegaphoneIcon size={17} />
+    ) : (
+      <BellIcon size={17} />
+    );
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "requests"}
-                className={cn(
-                  "glink-tab",
-                  tab === "requests" && "glink-tab-active",
-                )}
-                onClick={() => setTab("requests")}
-              >
-                <span>Requests</span>
-                {unreadRequests > 0 && (
-                  <span className="glink-tab-count">{unreadRequests}</span>
-                )}
-              </button>
-            </div>
+  const triggerState: GlinkUpdatesTriggerState = {
+    open: isOpen,
+    totalUnread,
+    unreadChangelogs,
+    unreadRequests,
+    hasUnread: totalUnread > 0,
+  };
 
-            {showReportButton && (
-              <button
-                type="button"
-                className="glink-btn glink-btn-secondary glink-btn-xs"
-                onClick={handleOpenReport}
-              >
-                <PlusIcon size={13} />
-                Report
-              </button>
+  const triggerProps: GlinkUpdatesTriggerProps = {
+    ref: triggerRef,
+    type: "button",
+    onClick: handleToggleOpen,
+    "aria-label": triggerAriaLabel,
+    "aria-expanded": isOpen,
+    "aria-haspopup": "dialog",
+  };
+
+  const panelInner = (
+    <>
+      <div className="glink-popover-header">
+        <div className="glink-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "changelogs"}
+            className={cn(
+              "glink-tab",
+              tab === "changelogs" && "glink-tab-active",
             )}
-          </div>
+            onClick={() => {
+              setTab("changelogs", true);
+              setSelectedRequestId(null);
+            }}
+          >
+            <span>What&apos;s new</span>
+            {unreadChangelogs > 0 && (
+              <span className="glink-tab-count">{unreadChangelogs}</span>
+            )}
+          </button>
 
-          <div className="glink-popover-body">
-            {showDesktopAuth ? (
-              <div className="glink-desktop-auth-pane">
-                <GlinkDesktopAuthPanel
-                  onAuthenticated={() => {
-                    seenSentOnOpenRef.current = false;
-                  }}
-                />
-              </div>
-            ) : !status && statusError ? (
-              <div className="glink-empty">
-                <div className="glink-alert glink-alert-error" role="alert">
-                  {statusError.message}
-                </div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "requests"}
+            className={cn(
+              "glink-tab",
+              tab === "requests" && "glink-tab-active",
+            )}
+            onClick={() => setTab("requests", true)}
+          >
+            <span>{requestsTabLabel}</span>
+            {unreadRequests > 0 && (
+              <span className="glink-tab-count">{unreadRequests}</span>
+            )}
+          </button>
+        </div>
+
+        <div className="glink-popover-header-actions">
+          {showReportButton && (
+            <button
+              type="button"
+              className="glink-btn glink-btn-secondary glink-btn-xs"
+              onClick={handleOpenReport}
+            >
+              <PlusIcon size={13} />
+              {reportButtonLabel}
+            </button>
+          )}
+          {resolvedPresentation === "sheet" && (
+            <button
+              type="button"
+              className="glink-icon-btn"
+              aria-label="Close"
+              onClick={() => setOpen(false)}
+            >
+              <XIcon size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="glink-popover-body">
+        {showDesktopAuth ? (
+          <div className="glink-desktop-auth-pane">
+            <GlinkDesktopAuthPanel
+              onAuthenticated={() => {
+                seenSentOnOpenRef.current = false;
+              }}
+            />
+          </div>
+        ) : !status && statusError ? (
+          <div className="glink-empty">
+            <div className="glink-alert glink-alert-error" role="alert">
+              {statusError.message}
+            </div>
+            <button
+              type="button"
+              className="glink-btn glink-btn-secondary glink-btn-xs"
+              onClick={() => void refreshStatus().catch(() => {})}
+            >
+              Retry
+            </button>
+          </div>
+        ) : !status ? (
+          <div className="glink-empty">Loading…</div>
+        ) : tab === "changelogs" ? (
+          <div className="glink-changelog-pane">
+            {unreadChangelogs > 0 && (
+              <div className="glink-pane-bar">
+                <span className="glink-pane-count">
+                  {unreadChangelogs} unread
+                </span>
                 <button
                   type="button"
-                  className="glink-btn glink-btn-secondary glink-btn-xs"
-                  onClick={() => void refreshStatus().catch(() => {})}
+                  className="glink-btn glink-btn-ghost glink-btn-xs"
+                  onClick={() => void markAllChangelogsRead().catch(() => {})}
                 >
-                  Retry
+                  <CheckCheckIcon size={13} />
+                  Mark all read
                 </button>
               </div>
-            ) : !status ? (
-              <div className="glink-empty">Loading…</div>
-            ) : tab === "changelogs" ? (
-              <div className="glink-changelog-pane">
-                {unreadChangelogs > 0 && (
-                  <div className="glink-pane-bar">
-                    <span className="glink-pane-count">
-                      {unreadChangelogs} unread
-                    </span>
-                    <button
-                      type="button"
-                      className="glink-btn glink-btn-ghost glink-btn-xs"
-                      onClick={() => void markAllChangelogsRead().catch(() => {})}
-                    >
-                      <CheckCheckIcon size={13} />
-                      Mark all read
-                    </button>
-                  </div>
-                )}
+            )}
 
-                {changelogsLoading && changelogs.length === 0 ? (
-                  <div className="glink-empty">Loading updates…</div>
-                ) : changelogsError && changelogs.length === 0 ? (
-                  <div className="glink-alert glink-alert-error">
-                    {changelogsError.message}
-                  </div>
-                ) : changelogs.length === 0 ? (
-                  <div className="glink-empty">No updates yet.</div>
-                ) : (
-                  <ul className="glink-changelog-list">
-                    {changelogs.map((item) => (
-                      <li
-                        key={item.id}
-                        className={cn(
-                          "glink-changelog-card",
-                          !item.read && "glink-changelog-card-unread",
+            {changelogsLoading && changelogs.length === 0 ? (
+              <div className="glink-empty">Loading updates…</div>
+            ) : changelogsError && changelogs.length === 0 ? (
+              <div className="glink-alert glink-alert-error">
+                {changelogsError.message}
+              </div>
+            ) : changelogs.length === 0 ? (
+              <div className="glink-empty">No updates yet.</div>
+            ) : (
+              <ul className="glink-changelog-list">
+                {changelogs.map((item) => (
+                  <li
+                    key={item.id}
+                    className={cn(
+                      "glink-changelog-card",
+                      !item.read && "glink-changelog-card-unread",
+                    )}
+                  >
+                    <div className="glink-changelog-top">
+                      <div className="glink-changelog-meta">
+                        {!item.read && (
+                          <span
+                            className="glink-unread-dot"
+                            aria-label="Unread"
+                          />
                         )}
+                        {item.version && (
+                          <span className="glink-pill glink-pill-version">
+                            v{item.version.replace(/^v/i, "")}
+                          </span>
+                        )}
+                        <span className="glink-date">
+                          {formatRelativeDate(item.publishedAt)}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="glink-btn glink-btn-ghost glink-btn-xs"
+                        onClick={() => {
+                          if (item.read) {
+                            void markChangelogsUnread([item.id]).catch(
+                              () => {},
+                            );
+                          } else {
+                            void markChangelogsRead([item.id]).catch(() => {});
+                          }
+                        }}
                       >
-                        <div className="glink-changelog-top">
-                          <div className="glink-changelog-meta">
-                            {!item.read && (
-                              <span
-                                className="glink-unread-dot"
-                                aria-label="Unread"
-                              />
-                            )}
-                            {item.version && (
-                              <span className="glink-pill glink-pill-version">
-                                v{item.version.replace(/^v/i, "")}
+                        <CheckIcon size={12} />
+                        {item.read ? "Mark unread" : "Mark read"}
+                      </button>
+                    </div>
+
+                    {isSafeMediaOrLinkUrl(item.url) ? (
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        referrerPolicy="no-referrer"
+                        className="glink-changelog-title"
+                        onClick={
+                          openExternalUrl && isAllowedRemoteUrl(item.url)
+                            ? (e) => {
+                                e.preventDefault();
+                                void Promise.resolve(
+                                  openExternalUrl(item.url),
+                                ).catch(() => {});
+                              }
+                            : undefined
+                        }
+                      >
+                        <span>{item.title}</span>
+                        <ExternalLinkIcon size={12} />
+                      </a>
+                    ) : (
+                      <span className="glink-changelog-title">
+                        <span>{item.title}</span>
+                      </span>
+                    )}
+
+                    {item.changes.length > 0 && (
+                      <ul className="glink-change-items">
+                        {item.changes.map((chg) => (
+                          <li key={chg.id} className="glink-change-row">
+                            {chg.tag && (
+                              <span className="glink-pill glink-pill-muted">
+                                {chg.tag}
                               </span>
                             )}
-                            <span className="glink-date">
-                              {formatRelativeDate(item.publishedAt)}
-                            </span>
+                            <span>{chg.title}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {item.entries.length > 0 && (
+                      <div className="glink-entry-list">
+                        {item.entries.map((entry) => (
+                          <div key={entry.id} className="glink-entry">
+                            <p className="glink-entry-text">
+                              {entry.emoji && (
+                                <span className="glink-entry-emoji">
+                                  {entry.emoji}
+                                </span>
+                              )}
+                              {entry.content}
+                            </p>
+                            {entry.media &&
+                              entry.media.length > 0 &&
+                              (() => {
+                                const safeMedia = entry.media.filter((m) =>
+                                  isSafeMediaOrLinkUrl(m.url),
+                                );
+                                if (safeMedia.length === 0) return null;
+                                return (
+                                  <div className="glink-media-grid">
+                                    {safeMedia.map((m, idx) =>
+                                      isGlinkVideoMime(m.mimeType) ? (
+                                        <video
+                                          key={`${entry.id}-${idx}`}
+                                          src={m.url}
+                                          controls
+                                          playsInline
+                                          preload="metadata"
+                                          className="glink-media-video"
+                                        />
+                                      ) : (
+                                        <img
+                                          key={`${entry.id}-${idx}`}
+                                          src={m.url}
+                                          alt=""
+                                          referrerPolicy="no-referrer"
+                                          className="glink-media-img"
+                                          loading="lazy"
+                                        />
+                                      ),
+                                    )}
+                                  </div>
+                                );
+                              })()}
                           </div>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : selectedRequestId ? (
+          <GlinkThreadView
+            requestId={selectedRequestId}
+            onBack={() => setSelectedRequestId(null)}
+          />
+        ) : (
+          <div className="glink-requests-pane">
+            {requestsLoading && requests.length === 0 ? (
+              <div className="glink-empty">Loading requests…</div>
+            ) : requestsError && requests.length === 0 ? (
+              <div className="glink-alert glink-alert-error">
+                {requestsError.message}
+              </div>
+            ) : requests.length === 0 ? (
+              <div className="glink-empty">No requests yet.</div>
+            ) : (
+              <ul className="glink-request-list">
+                {requests.map((req) => (
+                  <li
+                    key={req.id}
+                    className={cn(
+                      "glink-request-row",
+                      req.unread && "glink-request-row-unread",
+                    )}
+                  >
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className="glink-request-main"
+                      onClick={() => setSelectedRequestId(req.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedRequestId(req.id);
+                        }
+                      }}
+                    >
+                      <div className="glink-request-top">
+                        <span className="glink-request-title">{req.title}</span>
+                        {req.unread && (
+                          <span className="glink-pill glink-pill-unread">
+                            {formatUnreadReason(req.unreadReason)}
+                          </span>
+                        )}
+                      </div>
 
-                          <button
-                            type="button"
-                            className="glink-btn glink-btn-ghost glink-btn-xs"
-                            onClick={() => {
-                              if (item.read) {
-                                void markChangelogsUnread([item.id]).catch(
-                                  () => {},
-                                );
-                              } else {
-                                void markChangelogsRead([item.id]).catch(
-                                  () => {},
-                                );
-                              }
-                            }}
-                          >
-                            <CheckIcon size={12} />
-                            {item.read ? "Mark unread" : "Mark read"}
-                          </button>
-                        </div>
-
-                        {isSafeMediaOrLinkUrl(item.url) ? (
-                          <a
-                            href={item.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            referrerPolicy="no-referrer"
-                            className="glink-changelog-title"
-                            onClick={
-                              openExternalUrl && isAllowedRemoteUrl(item.url)
-                                ? (e) => {
-                                    e.preventDefault();
-                                    void Promise.resolve(
-                                      openExternalUrl(item.url),
-                                    ).catch(() => {});
-                                  }
+                      <div className="glink-request-meta">
+                        <span className="glink-status-badge">
+                          <span
+                            className="glink-status-dot"
+                            style={
+                              req.statusColor
+                                ? { backgroundColor: req.statusColor }
                                 : undefined
                             }
-                          >
-                            <span>{item.title}</span>
-                            <ExternalLinkIcon size={12} />
-                          </a>
-                        ) : (
-                          <span className="glink-changelog-title">
-                            <span>{item.title}</span>
+                          />
+                          {req.statusLabel}
+                        </span>
+
+                        {req.category && (
+                          <span className="glink-pill glink-pill-muted">
+                            {req.category.name}
                           </span>
                         )}
 
-                        {item.changes.length > 0 && (
-                          <ul className="glink-change-items">
-                            {item.changes.map((chg) => (
-                              <li key={chg.id} className="glink-change-row">
-                                {chg.tag && (
-                                  <span className="glink-pill glink-pill-muted">
-                                    {chg.tag}
-                                  </span>
-                                )}
-                                <span>{chg.title}</span>
-                              </li>
-                            ))}
-                          </ul>
+                        {req.commentCount > 0 && (
+                          <span className="glink-meta-inline">
+                            <MessageSquareIcon size={11} />
+                            {req.commentCount}
+                          </span>
                         )}
 
-                        {item.entries.length > 0 && (
-                          <div className="glink-entry-list">
-                            {item.entries.map((entry) => (
-                              <div key={entry.id} className="glink-entry">
-                                <p className="glink-entry-text">
-                                  {entry.emoji && (
-                                    <span className="glink-entry-emoji">
-                                      {entry.emoji}
-                                    </span>
-                                  )}
-                                  {entry.content}
-                                </p>
-                                {entry.media && entry.media.length > 0 && (() => {
-                                  const safeMedia = entry.media.filter((m) =>
-                                    isSafeMediaOrLinkUrl(m.url),
-                                  );
-                                  if (safeMedia.length === 0) return null;
-                                  return (
-                                    <div className="glink-media-grid">
-                                      {safeMedia.map((m, idx) =>
-                                        isGlinkVideoMime(m.mimeType) ? (
-                                          <video
-                                            key={`${entry.id}-${idx}`}
-                                            src={m.url}
-                                            controls
-                                            playsInline
-                                            preload="metadata"
-                                            className="glink-media-video"
-                                          />
-                                        ) : (
-                                          <img
-                                            key={`${entry.id}-${idx}`}
-                                            src={m.url}
-                                            alt=""
-                                            referrerPolicy="no-referrer"
-                                            className="glink-media-img"
-                                            loading="lazy"
-                                          />
-                                        ),
-                                      )}
-                                    </div>
-                                  );
-                                })()}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ) : selectedRequestId ? (
-              <GlinkThreadView
-                requestId={selectedRequestId}
-                onBack={() => setSelectedRequestId(null)}
-              />
-            ) : (
-              <div className="glink-requests-pane">
-                {requestsLoading && requests.length === 0 ? (
-                  <div className="glink-empty">Loading requests…</div>
-                ) : requestsError && requests.length === 0 ? (
-                  <div className="glink-alert glink-alert-error">
-                    {requestsError.message}
-                  </div>
-                ) : requests.length === 0 ? (
-                  <div className="glink-empty">No requests yet.</div>
-                ) : (
-                  <ul className="glink-request-list">
-                    {requests.map((req) => (
-                      <li
-                        key={req.id}
-                        className={cn(
-                          "glink-request-row",
-                          req.unread && "glink-request-row-unread",
-                        )}
-                      >
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          className="glink-request-main"
-                          onClick={() => setSelectedRequestId(req.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setSelectedRequestId(req.id);
-                            }
-                          }}
-                        >
-                          <div className="glink-request-top">
-                            <span className="glink-request-title">
-                              {req.title}
-                            </span>
-                            {req.unread && (
-                              <span className="glink-pill glink-pill-unread">
-                                {formatUnreadReason(req.unreadReason)}
-                              </span>
-                            )}
-                          </div>
+                        <span className="glink-date">
+                          {formatRelativeDate(req.updatedAt)}
+                        </span>
+                      </div>
+                    </div>
 
-                          <div className="glink-request-meta">
-                            <span className="glink-status-badge">
-                              <span
-                                className="glink-status-dot"
-                                style={
-                                  req.statusColor
-                                    ? { backgroundColor: req.statusColor }
-                                    : undefined
-                                }
-                              />
-                              {req.statusLabel}
-                            </span>
-
-                            {req.category && (
-                              <span className="glink-pill glink-pill-muted">
-                                {req.category.name}
-                              </span>
-                            )}
-
-                            {req.commentCount > 0 && (
-                              <span className="glink-meta-inline">
-                                <MessageSquareIcon size={11} />
-                                {req.commentCount}
-                              </span>
-                            )}
-
-                            <span className="glink-date">
-                              {formatRelativeDate(req.updatedAt)}
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="glink-icon-btn glink-request-read-btn"
-                          title={req.unread ? "Mark read" : "Mark unread"}
-                          aria-label={
-                            req.unread
-                              ? `Mark ${req.title} read`
-                              : `Mark ${req.title} unread`
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (req.unread) {
-                              void markRequestRead(req.id).catch(() => {});
-                            } else {
-                              void markRequestUnread(req.id).catch(() => {});
-                            }
-                          }}
-                        >
-                          <CheckIcon size={13} />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                    <button
+                      type="button"
+                      className="glink-icon-btn glink-request-read-btn"
+                      title={req.unread ? "Mark read" : "Mark unread"}
+                      aria-label={
+                        req.unread
+                          ? `Mark ${req.title} read`
+                          : `Mark ${req.title} unread`
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (req.unread) {
+                          void markRequestRead(req.id).catch(() => {});
+                        } else {
+                          void markRequestUnread(req.id).catch(() => {});
+                        }
+                      }}
+                    >
+                      <CheckIcon size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
+        )}
+      </div>
 
-          {!showDesktopAuth && (
-            <div className="glink-popover-footer-wrap">
-              <div className="glink-popover-footer">
-                {glinkAccount ? (
-                  <>
-                    <span className="glink-account-label" title={glinkAccount.email}>
-                      Connected as{" "}
-                      <strong>
-                        {glinkAccount.username
-                          ? `@${glinkAccount.username}`
-                          : glinkAccount.email}
-                      </strong>
-                    </span>
-                    <div className="glink-account-actions">
+      {!showDesktopAuth && (
+        <div className="glink-popover-footer-wrap">
+          <div className="glink-popover-footer">
+            {glinkAccount ? (
+              <>
+                <span className="glink-account-label" title={glinkAccount.email}>
+                  Connected as{" "}
+                  <strong>
+                    {glinkAccount.username
+                      ? `@${glinkAccount.username}`
+                      : glinkAccount.email}
+                  </strong>
+                </span>
+                <div className="glink-account-actions">
+                  <button
+                    type="button"
+                    className="glink-link-btn"
+                    onClick={() => setClaimOpen(true)}
+                  >
+                    Claim requests
+                  </button>
+                  <span className="glink-dot-sep">·</span>
+                  <button
+                    type="button"
+                    className="glink-link-btn"
+                    onClick={handleDisconnect}
+                    disabled={disconnecting}
+                  >
+                    {disconnecting ? "Disconnecting…" : "Disconnect"}
+                  </button>
+                  {desktopMode && hasDesktopSession && (
+                    <>
+                      <span className="glink-dot-sep">·</span>
+                      <button
+                        type="button"
+                        className="glink-link-btn"
+                        onClick={handleSignOutDesktop}
+                        disabled={signingOutDesktop}
+                      >
+                        {signingOutDesktop ? "Signing out…" : "Sign out"}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <span
+                  className="glink-account-label"
+                  title={reportingEmail ?? undefined}
+                >
+                  {reportingEmail ? (
+                    <>
+                      Reporting as <strong>{reportingEmail}</strong>
+                    </>
+                  ) : (
+                    "Glink account"
+                  )}
+                </span>
+                <div className="glink-account-actions">
+                  <button
+                    type="button"
+                    className="glink-link-btn"
+                    onClick={handleConnect}
+                    disabled={connecting}
+                  >
+                    {connecting ? "Connecting…" : "Sign in with Glink"}
+                  </button>
+                  {reportingEmail && (
+                    <>
+                      <span className="glink-dot-sep">·</span>
                       <button
                         type="button"
                         className="glink-link-btn"
                         onClick={() => setClaimOpen(true)}
                       >
-                        Claim requests
+                        Claim on Glink
                       </button>
+                    </>
+                  )}
+                  {desktopMode && hasDesktopSession && (
+                    <>
                       <span className="glink-dot-sep">·</span>
                       <button
                         type="button"
                         className="glink-link-btn"
-                        onClick={handleDisconnect}
-                        disabled={disconnecting}
+                        onClick={handleSignOutDesktop}
+                        disabled={signingOutDesktop}
                       >
-                        {disconnecting ? "Disconnecting…" : "Disconnect"}
+                        {signingOutDesktop ? "Signing out…" : "Sign out"}
                       </button>
-                      {desktopMode && hasDesktopSession && (
-                        <>
-                          <span className="glink-dot-sep">·</span>
-                          <button
-                            type="button"
-                            className="glink-link-btn"
-                            onClick={handleSignOutDesktop}
-                            disabled={signingOutDesktop}
-                          >
-                            {signingOutDesktop ? "Signing out…" : "Sign out"}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <span
-                      className="glink-account-label"
-                      title={reportingEmail ?? undefined}
-                    >
-                      {reportingEmail ? (
-                        <>
-                          Reporting as <strong>{reportingEmail}</strong>
-                        </>
-                      ) : (
-                        "Glink account"
-                      )}
-                    </span>
-                    <div className="glink-account-actions">
-                      <button
-                        type="button"
-                        className="glink-link-btn"
-                        onClick={handleConnect}
-                        disabled={connecting}
-                      >
-                        {connecting ? "Connecting…" : "Sign in with Glink"}
-                      </button>
-                      {reportingEmail && (
-                        <>
-                          <span className="glink-dot-sep">·</span>
-                          <button
-                            type="button"
-                            className="glink-link-btn"
-                            onClick={() => setClaimOpen(true)}
-                          >
-                            Claim on Glink
-                          </button>
-                        </>
-                      )}
-                      {desktopMode && hasDesktopSession && (
-                        <>
-                          <span className="glink-dot-sep">·</span>
-                          <button
-                            type="button"
-                            className="glink-link-btn"
-                            onClick={handleSignOutDesktop}
-                            disabled={signingOutDesktop}
-                          >
-                            {signingOutDesktop ? "Signing out…" : "Sign out"}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-              {accountError && (
-                <div className="glink-footer-error" role="alert">
-                  {accountError}
+                    </>
+                  )}
                 </div>
-              )}
+              </>
+            )}
+          </div>
+          {accountError && (
+            <div className="glink-footer-error" role="alert">
+              {accountError}
             </div>
           )}
         </div>
       )}
+    </>
+  );
 
+  const renderPanel = () => {
+    if (!isOpen) return null;
+
+    if (resolvedPresentation === "sheet") {
+      const sheetNode = (
+        <div
+          className="glink-portal-root glink-sheet-backdrop"
+          data-glink-theme={resolvedTheme}
+          data-testid="glink-sheet-backdrop"
+          onMouseDown={(e) => {
+            if (
+              e.target === e.currentTarget &&
+              !internalReportOpen &&
+              !claimOpen
+            ) {
+              setOpen(false);
+            }
+          }}
+        >
+          <div
+            ref={popoverRef}
+            tabIndex={-1}
+            className={cn("glink-sheet", popoverClassName)}
+            role="dialog"
+            aria-modal="true"
+            aria-label={dialogAriaLabel}
+            data-glink-presentation="sheet"
+          >
+            <div className="glink-sheet-handle" aria-hidden="true" />
+            {panelInner}
+          </div>
+        </div>
+      );
+      return portalTarget ? createPortal(sheetNode, portalTarget) : sheetNode;
+    }
+
+    if (shouldPortal && portalTarget) {
+      return createPortal(
+        <div
+          ref={popoverRef}
+          tabIndex={-1}
+          className={cn(
+            "glink-portal-root glink-popover glink-popover-portaled",
+            popoverClassName,
+          )}
+          style={{ top: popoverCoords.top, left: popoverCoords.left }}
+          role="dialog"
+          aria-label={dialogAriaLabel}
+          data-glink-theme={resolvedTheme}
+          data-glink-presentation="popover"
+          data-glink-placement={effectivePlacement}
+        >
+          {panelInner}
+        </div>,
+        portalTarget,
+      );
+    }
+
+    return (
+      <div
+        ref={popoverRef}
+        tabIndex={-1}
+        className={cn(
+          "glink-popover",
+          align === "left" ? "glink-popover-left" : "glink-popover-right",
+          popoverClassName,
+        )}
+        role="dialog"
+        aria-label={dialogAriaLabel}
+      >
+        {panelInner}
+      </div>
+    );
+  };
+
+  const childDialogs = (
+    <>
       {!onOpenReport && (
         <GlinkReportDialog
           open={internalReportOpen}
@@ -852,6 +1347,75 @@ export function GlinkNotificationBell({
         onOpenChange={setClaimOpen}
         theme={resolvedTheme}
       />
+    </>
+  );
+
+  return (
+    <div
+      ref={rootRef}
+      className={cn(
+        "glink-bell-root",
+        hasLabel && "glink-updates-root-labeled",
+        className,
+      )}
+      data-glink-theme={resolvedTheme}
+    >
+      {renderTrigger ? (
+        renderTrigger(triggerState, triggerProps)
+      ) : (
+        <button
+          {...triggerProps}
+          className={cn(
+            isUpdates ? "glink-updates-trigger" : "glink-bell-trigger",
+            hasLabel && "glink-updates-trigger-labeled",
+            buttonClassName,
+          )}
+        >
+          {resolvedIcon}
+          {hasLabel && <span className="glink-updates-label">{label}</span>}
+          {effectiveBadge === "dot" && totalUnread > 0 && (
+            <span
+              className={cn(
+                "glink-updates-dot",
+                !hasLabel && "glink-updates-dot-corner",
+              )}
+              data-testid="glink-updates-dot"
+              aria-hidden="true"
+            />
+          )}
+          {effectiveBadge === "count" && badgeText && (
+            <span
+              className={hasLabel ? "glink-updates-count" : "glink-bell-badge"}
+              data-testid="glink-bell-badge"
+            >
+              {badgeText}
+            </span>
+          )}
+        </button>
+      )}
+
+      {renderPanel()}
+
+      {shouldPortal && portalTarget && (internalReportOpen || claimOpen)
+        ? createPortal(
+            <div
+              className="glink-portal-root"
+              data-glink-theme={resolvedTheme}
+              data-glink-portal-dialog="true"
+            >
+              {childDialogs}
+            </div>,
+            portalTarget,
+          )
+        : childDialogs}
     </div>
   );
+}
+
+export function GlinkNotificationBell(props: GlinkNotificationBellProps) {
+  return <GlinkUpdatesSurface {...props} variant="bell" />;
+}
+
+export function GlinkUpdates(props: GlinkUpdatesProps) {
+  return <GlinkUpdatesSurface {...props} variant="updates" />;
 }

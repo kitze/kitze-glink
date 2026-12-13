@@ -16,9 +16,18 @@ export {
 
 export {
   GlinkNotificationBell,
+  GlinkUpdates,
   type GlinkNotificationBellProps,
+  type GlinkUpdatesProps,
+  type GlinkUpdatesBadgeMode,
+  type GlinkUpdatesPlacement,
+  type GlinkUpdatesPresentation,
+  type GlinkUpdatesTriggerState,
+  type GlinkUpdatesTriggerProps,
   type GlinkBellTab,
 } from "./react/GlinkNotificationBell.js";
+
+export { MegaphoneIcon, BellIcon } from "./react/icons.js";
 
 export {
   GlinkReportDialog,

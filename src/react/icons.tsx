@@ -34,6 +34,15 @@ export function BellIcon(props: IconProps) {
   );
 }
 
+export function MegaphoneIcon({ strokeWidth = 1.75, ...props }: IconProps) {
+  return (
+    <Svg strokeWidth={strokeWidth} {...props}>
+      <path d="m3 11 18-5v12L3 14v-3z" />
+      <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" />
+    </Svg>
+  );
+}
+
 export function PlusIcon(props: IconProps) {
   return (
     <Svg {...props}>

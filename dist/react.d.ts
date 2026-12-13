@@ -1,7 +1,7 @@
 import { s as GlinkClientOptions, r as GlinkClient, $ as GlinkVisibilityMode, e as GlinkAccountProfile, K as GlinkOAuthPopupResult, _ as GlinkVerifyStart, Z as GlinkVerifyConfirm, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, o as GlinkClaimHandoff, p as GlinkClaimPreview, n as GlinkClaimConfirmResult, S as GlinkStatus, i as GlinkChangelog, f as GlinkApiError, J as GlinkListChangelogsOptions, O as GlinkRequestListItem, P as GlinkRequestStatusFilter, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, T as GlinkThread, u as GlinkComment, Y as GlinkUploadedFile, D as GlinkEmbedKind, F as GlinkEmbedTheme } from './client-5aTdde10.js';
 import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-bGz3lItS.js';
 import * as react from 'react';
-import { ReactNode, CSSProperties } from 'react';
+import { ReactNode, ButtonHTMLAttributes, Ref, ReactElement, SVGProps, CSSProperties } from 'react';
 
 type GlinkThemeMode = "light" | "dark" | "auto";
 interface GlinkProviderProps extends GlinkClientOptions {
@@ -170,6 +170,19 @@ interface GlinkReportDialogProps {
 declare function GlinkReportDialog({ open, onOpenChange, defaultCategory, collectMeta, diagnosticsProvider, diagnosticsTimeoutMs, defaultIncludeDiagnostics, onSubmitted, theme: themeProp, className, }: GlinkReportDialogProps): react.JSX.Element | null;
 
 type GlinkBellTab = "changelogs" | "requests";
+type GlinkUpdatesBadgeMode = "dot" | "count" | "none";
+type GlinkUpdatesPlacement = "bottom-start" | "bottom-end" | "top-start" | "top-end" | "right-start" | "right-end" | "left-start" | "left-end";
+type GlinkUpdatesPresentation = "auto" | "popover" | "sheet";
+interface GlinkUpdatesTriggerState {
+    open: boolean;
+    totalUnread: number;
+    unreadChangelogs: number;
+    unreadRequests: number;
+    hasUnread: boolean;
+}
+type GlinkUpdatesTriggerProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+    ref: Ref<HTMLButtonElement>;
+};
 interface GlinkNotificationBellProps {
     defaultOpen?: boolean;
     open?: boolean;
@@ -186,8 +199,26 @@ interface GlinkNotificationBellProps {
     className?: string;
     buttonClassName?: string;
     popoverClassName?: string;
+    icon?: ReactNode;
+    label?: ReactNode;
+    ariaLabel?: string;
+    badge?: GlinkUpdatesBadgeMode;
+    placement?: GlinkUpdatesPlacement;
+    presentation?: GlinkUpdatesPresentation;
+    sideOffset?: number;
+    collisionPadding?: number;
+    portalContainer?: HTMLElement | null;
+    renderTrigger?: (state: GlinkUpdatesTriggerState, triggerProps: GlinkUpdatesTriggerProps) => ReactElement;
 }
-declare function GlinkNotificationBell({ defaultOpen, open: controlledOpen, onOpenChange, defaultTab, activeTab: controlledTab, onTabChange, onOpenReport, collectMeta, diagnosticsProvider, defaultIncludeDiagnostics, align, theme: themeProp, className, buttonClassName, popoverClassName, }: GlinkNotificationBellProps): react.JSX.Element | null;
+type GlinkUpdatesProps = GlinkNotificationBellProps;
+declare function GlinkNotificationBell(props: GlinkNotificationBellProps): react.JSX.Element;
+declare function GlinkUpdates(props: GlinkUpdatesProps): react.JSX.Element;
+
+type IconProps = SVGProps<SVGSVGElement> & {
+    size?: number;
+};
+declare function BellIcon(props: IconProps): react.JSX.Element;
+declare function MegaphoneIcon({ strokeWidth, ...props }: IconProps): react.JSX.Element;
 
 interface GlinkThreadViewProps {
     requestId: string;
@@ -289,4 +320,4 @@ interface CreateGlinkSpotlightCommandsOptions {
  */
 declare function createGlinkSpotlightCommands(options: CreateGlinkSpotlightCommandsOptions): GlinkSpotlightCommandItem[];
 
-export { type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkClaimModal, type GlinkClaimModalProps, type GlinkDiagnosticsProvider, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, type GlinkUploadItem, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };
+export { BellIcon, type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkClaimModal, type GlinkClaimModalProps, type GlinkDiagnosticsProvider, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, GlinkUpdates, type GlinkUpdatesBadgeMode, type GlinkUpdatesPlacement, type GlinkUpdatesPresentation, type GlinkUpdatesProps, type GlinkUpdatesTriggerProps, type GlinkUpdatesTriggerState, type GlinkUploadItem, MegaphoneIcon, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };
