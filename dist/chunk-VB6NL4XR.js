@@ -1,4 +1,16 @@
-"use client";
+import {
+  GlinkStore
+} from "./chunk-SSQTWPB4.js";
+import {
+  GLINK_ALLOWED_UPLOAD_TYPES,
+  GlinkApiError,
+  buildGlinkEmbedUrl,
+  extractOrigin,
+  isAllowedRemoteUrl,
+  isGlinkImageMime,
+  isGlinkVideoMime,
+  isSafeMediaOrLinkUrl
+} from "./chunk-HL2UO77Q.js";
 
 // src/react/context.tsx
 import {
@@ -11,1855 +23,9 @@ import {
   useState,
   useSyncExternalStore
 } from "react";
-
-// src/core/types.ts
-var GlinkApiError = class extends Error {
-  status;
-  code;
-  details;
-  constructor(message, status, code, details) {
-    super(message);
-    this.name = "GlinkApiError";
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-};
-
-// src/core/embed.ts
-var DEFAULT_GLINK_BASE_URL = "https://glink.so";
-var LOCAL_DEV_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
-var SAFE_SCOPE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-function validateGlinkScopeToken(value, label) {
-  const trimmed = value.trim();
-  if (!trimmed || !SAFE_SCOPE_TOKEN_RE.test(trimmed)) {
-    throw new GlinkApiError(
-      `Invalid Glink ${label} "${value}". Must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.`,
-      400,
-      `INVALID_${label.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`
-    );
-  }
-  return trimmed;
-}
-function validateGlinkVisibilityMode(value) {
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "cumulative" || normalized === "exact") {
-    return normalized;
-  }
-  throw new GlinkApiError(
-    `Invalid Glink visibility mode "${value}". Expected "cumulative" or "exact".`,
-    400,
-    "INVALID_VISIBILITY_MODE"
-  );
-}
-function isAllowedRemoteUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") return false;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:") {
-      return true;
-    }
-    if (parsed.protocol === "http:") {
-      return LOCAL_DEV_HOSTS.has(parsed.hostname.toLowerCase());
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-function isSafeMediaOrLinkUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") return false;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
-    return true;
-  }
-  return isAllowedRemoteUrl(trimmed);
-}
-function buildGlinkEmbedUrl(options) {
-  const baseUrl = (options.baseUrl ?? DEFAULT_GLINK_BASE_URL).replace(
-    /\/+$/,
-    ""
-  );
-  if (!isAllowedRemoteUrl(baseUrl)) {
-    throw new Error(
-      `Invalid Glink embed baseUrl "${baseUrl}". Only https:// (or localhost http://) URLs are allowed.`
-    );
-  }
-  const username = encodeURIComponent(options.username.trim());
-  const projectSlug = encodeURIComponent(options.projectSlug.trim());
-  let path;
-  switch (options.kind) {
-    case "widget":
-      path = `/${username}/${projectSlug}/widget`;
-      break;
-    case "create-request":
-      path = `/${username}/${projectSlug}/create-request/embed`;
-      break;
-    case "changelog-summary": {
-      const slug = encodeURIComponent((options.slug ?? "latest").trim() || "latest");
-      path = `/${username}/${projectSlug}/changelog/${slug}/summary`;
-      break;
-    }
-    case "version-summary": {
-      const from = options.versionFrom?.trim();
-      const to = options.versionTo?.trim();
-      if (from && to) {
-        path = `/${username}/${projectSlug}/changelog/summary/${encodeURIComponent(from)}/${encodeURIComponent(to)}`;
-      } else if (from) {
-        path = `/${username}/${projectSlug}/changelog/v/${encodeURIComponent(from)}/summary`;
-      } else {
-        path = `/${username}/${projectSlug}/changelog/latest/summary`;
-      }
-      break;
-    }
-  }
-  const params = new URLSearchParams();
-  if (options.theme) {
-    params.set("theme", options.theme);
-  }
-  if (options.backgroundColor) {
-    params.set("backgroundColor", options.backgroundColor);
-  }
-  if (options.token) {
-    params.set("token", options.token);
-  }
-  if (options.activationId) {
-    params.set("activationId", options.activationId);
-  }
-  if (options.kind === "widget") {
-    if (options.channel !== void 0 && options.channel.trim() !== "") {
-      params.set("channel", validateGlinkScopeToken(options.channel, "channel"));
-    }
-    if (options.app !== void 0 && options.app.trim() !== "") {
-      params.set("app", validateGlinkScopeToken(options.app, "app"));
-    }
-    if (options.mode !== void 0) {
-      params.set("mode", validateGlinkVisibilityMode(options.mode));
-    }
-    if (options.switcher !== void 0) {
-      params.set("switcher", options.switcher ? "true" : "false");
-    }
-  }
-  const query = params.toString();
-  return query ? `${baseUrl}${path}?${query}` : `${baseUrl}${path}`;
-}
-var buildEmbedUrl = buildGlinkEmbedUrl;
-function extractOrigin(url) {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
-}
-
-// src/core/client.ts
-var GLINK_ALLOWED_IMAGE_TYPES = [
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/avif"
-];
-var GLINK_ALLOWED_VIDEO_TYPES = [
-  "video/mp4",
-  "video/webm",
-  "video/quicktime"
-];
-var GLINK_ALLOWED_UPLOAD_TYPES = [
-  ...GLINK_ALLOWED_IMAGE_TYPES,
-  ...GLINK_ALLOWED_VIDEO_TYPES
-];
-var GLINK_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-var GLINK_MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-var IMAGE_TYPE_SET = new Set(GLINK_ALLOWED_IMAGE_TYPES);
-var VIDEO_TYPE_SET = new Set(GLINK_ALLOWED_VIDEO_TYPES);
-function isGlinkImageMime(mimeType) {
-  return IMAGE_TYPE_SET.has(mimeType.toLowerCase());
-}
-function isGlinkVideoMime(mimeType) {
-  return VIDEO_TYPE_SET.has(mimeType.toLowerCase());
-}
-function validateGlinkUploadFile(file) {
-  const mime = (file.type || "").toLowerCase();
-  const isImage = IMAGE_TYPE_SET.has(mime);
-  const isVideo = VIDEO_TYPE_SET.has(mime);
-  if (!isImage && !isVideo) {
-    throw new GlinkApiError(
-      `Unsupported file type "${file.type || "unknown"}". Allowed: PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, MOV.`,
-      400,
-      "INVALID_FILE_TYPE"
-    );
-  }
-  if (file.size <= 0) {
-    throw new GlinkApiError("File is empty.", 400, "EMPTY_FILE");
-  }
-  if (isImage && file.size > GLINK_MAX_IMAGE_BYTES) {
-    throw new GlinkApiError(
-      `Image exceeds 10 MiB limit (${(file.size / (1024 * 1024)).toFixed(1)} MiB).`,
-      400,
-      "FILE_TOO_LARGE"
-    );
-  }
-  if (isVideo && file.size > GLINK_MAX_VIDEO_BYTES) {
-    throw new GlinkApiError(
-      `Video exceeds 100 MiB limit (${(file.size / (1024 * 1024)).toFixed(1)} MiB).`,
-      400,
-      "FILE_TOO_LARGE"
-    );
-  }
-}
-function assertNoRedirect(res) {
-  if (res.type === "opaqueredirect" || res.status >= 300 && res.status < 400) {
-    throw new GlinkApiError(
-      "Unexpected redirect",
-      res.status || 0,
-      "REDIRECT_REJECTED"
-    );
-  }
-}
-async function parseGlinkErrorResponse(res) {
-  let body = null;
-  let message = `Request failed with status ${res.status}`;
-  let code;
-  try {
-    const contentType = res.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
-      body = await res.json();
-      if (body && typeof body === "object") {
-        const record = body;
-        if (typeof record.error === "string" && record.error.trim()) {
-          message = record.error;
-        } else if (typeof record.message === "string" && record.message.trim()) {
-          message = record.message;
-        }
-        if (typeof record.code === "string" && record.code.trim()) {
-          code = record.code;
-        }
-      }
-    } else {
-      const text = await res.text();
-      if (text.trim()) {
-        message = text.trim().slice(0, 300);
-      }
-    }
-  } catch {
-  }
-  return new GlinkApiError(message, res.status, code, body);
-}
-function createGlinkClient(options = {}) {
-  const baseUrl = (options.baseUrl ?? "/api/glink").replace(/\/+$/, "");
-  const credentials = options.credentials ?? "include";
-  const defaultHeaders = options.headers ?? {};
-  const resolveFetch = () => {
-    const fn = options.fetchImpl ?? globalThis.fetch;
-    if (typeof fn !== "function") {
-      throw new GlinkApiError("fetch implementation is not available.", 0, "NO_FETCH");
-    }
-    return fn;
-  };
-  async function requestJson(path, init = {}) {
-    const fetchFn = resolveFetch();
-    const dynamicHeaders = options.getHeaders ? await options.getHeaders() : void 0;
-    const headers = {
-      Accept: "application/json",
-      ...defaultHeaders,
-      ...dynamicHeaders,
-      ...init.headers,
-      "X-Requested-With": "glink"
-    };
-    let serializedBody;
-    if (init.body !== void 0) {
-      headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(init.body);
-    }
-    const res = await fetchFn(`${baseUrl}${path}`, {
-      method: init.method ?? "GET",
-      credentials,
-      redirect: "manual",
-      headers,
-      body: serializedBody,
-      signal: init.signal
-    });
-    assertNoRedirect(res);
-    if (!res.ok) {
-      throw await parseGlinkErrorResponse(res);
-    }
-    if (res.status === 204) {
-      return void 0;
-    }
-    return await res.json();
-  }
-  function fetchChangelogsList(opts) {
-    const params = new URLSearchParams();
-    if (opts?.limit !== void 0) {
-      params.set("limit", String(opts.limit));
-    }
-    if (opts?.channel !== void 0 && opts.channel.trim() !== "") {
-      params.set("channel", validateGlinkScopeToken(opts.channel, "channel"));
-    }
-    if (opts?.app !== void 0 && opts.app.trim() !== "") {
-      params.set("app", validateGlinkScopeToken(opts.app, "app"));
-    }
-    const mode = opts?.mode ?? opts?.visibilityMode;
-    if (mode !== void 0) {
-      params.set("mode", validateGlinkVisibilityMode(mode));
-    }
-    const query = params.toString();
-    return requestJson(
-      query ? `/changelogs?${query}` : "/changelogs",
-      { signal: opts?.signal }
-    );
-  }
-  const client = {
-    baseUrl,
-    getStatus(signal) {
-      return requestJson("/status", { signal });
-    },
-    getChangelogs(opts) {
-      return fetchChangelogsList(opts);
-    },
-    listChangelogs(opts) {
-      return fetchChangelogsList(opts);
-    },
-    markChangelogsSeen(ids) {
-      return requestJson("/changelogs/seen", {
-        method: "POST",
-        body: ids ? { ids } : {}
-      });
-    },
-    markChangelogsRead(ids) {
-      return requestJson("/changelogs/read", {
-        method: "POST",
-        body: ids ? { ids } : {}
-      });
-    },
-    markChangelogsUnread(ids) {
-      return requestJson("/changelogs/unread", {
-        method: "POST",
-        body: { ids }
-      });
-    },
-    getRequests(opts) {
-      const params = new URLSearchParams();
-      if (opts?.status) {
-        params.set("status", opts.status);
-      }
-      const query = params.toString();
-      return requestJson(
-        query ? `/requests?${query}` : "/requests",
-        { signal: opts?.signal }
-      );
-    },
-    createRequest(input) {
-      return requestJson("/requests", {
-        method: "POST",
-        body: input
-      });
-    },
-    getRequest(id, opts) {
-      const encodedId = encodeURIComponent(id);
-      return requestJson(`/requests/${encodedId}`, {
-        signal: opts?.signal
-      });
-    },
-    markRequestRead(id) {
-      return requestJson(
-        `/requests/${encodeURIComponent(id)}/read`,
-        { method: "POST" }
-      );
-    },
-    markRequestUnread(id) {
-      return requestJson(
-        `/requests/${encodeURIComponent(id)}/unread`,
-        { method: "POST" }
-      );
-    },
-    addComment(requestId, input) {
-      return requestJson(
-        `/requests/${encodeURIComponent(requestId)}/comments`,
-        {
-          method: "POST",
-          body: input
-        }
-      );
-    },
-    closeRequest(id) {
-      return requestJson(
-        `/requests/${encodeURIComponent(id)}/close`,
-        { method: "POST" }
-      );
-    },
-    reopenRequest(id) {
-      return requestJson(
-        `/requests/${encodeURIComponent(id)}/reopen`,
-        { method: "POST" }
-      );
-    },
-    createUpload(input) {
-      const { signal, ...payload } = input;
-      return requestJson("/uploads", {
-        method: "POST",
-        body: payload,
-        signal
-      });
-    },
-    async uploadFile(file, opts = {}) {
-      validateGlinkUploadFile(file);
-      opts.onProgress?.(0);
-      const fileName = file.name || `upload-${Date.now()}`;
-      const fileType = file.type;
-      const init = await client.createUpload({
-        fileName,
-        fileType,
-        fileSize: file.size,
-        emailProof: opts.emailProof,
-        signal: opts.signal
-      });
-      opts.onProgress?.(0.2);
-      if (!isAllowedRemoteUrl(init.uploadUrl)) {
-        throw new GlinkApiError(
-          `Invalid presigned upload URL "${init.uploadUrl}". Only https:// (or localhost http://) URLs are allowed.`,
-          0,
-          "INVALID_UPLOAD_URL"
-        );
-      }
-      const fetchFn = resolveFetch();
-      const putRes = await fetchFn(init.uploadUrl, {
-        method: "PUT",
-        credentials: "omit",
-        redirect: "manual",
-        headers: {
-          "Content-Type": fileType
-        },
-        body: file,
-        signal: opts.signal
-      });
-      assertNoRedirect(putRes);
-      if (!putRes.ok) {
-        throw await parseGlinkErrorResponse(putRes);
-      }
-      opts.onProgress?.(1);
-      return {
-        imageId: init.imageId,
-        publicUrl: init.publicUrl,
-        fileName,
-        fileType
-      };
-    },
-    startVerify() {
-      return requestJson("/verify/start", {
-        method: "POST"
-      });
-    },
-    confirmVerify(input) {
-      return requestJson("/verify/confirm", {
-        method: "POST",
-        body: input
-      });
-    },
-    getAccountConnectUrl(opts = {}) {
-      const params = new URLSearchParams();
-      if (opts.popup) {
-        params.set("popup", "1");
-      }
-      if (opts.returnTo) {
-        params.set("returnTo", opts.returnTo);
-      }
-      const query = params.toString();
-      return query ? `${baseUrl}/account/connect?${query}` : `${baseUrl}/account/connect`;
-    },
-    disconnectAccount() {
-      return requestJson("/account", {
-        method: "DELETE"
-      });
-    },
-    startClaimHandoff() {
-      return requestJson("/account/claim-handoff", {
-        method: "POST"
-      });
-    },
-    previewClaim(handoffToken) {
-      return requestJson("/account/claim/preview", {
-        method: "POST",
-        body: { handoffToken }
-      });
-    },
-    confirmClaim(input) {
-      return requestJson("/account/claim/confirm", {
-        method: "POST",
-        body: {
-          handoffToken: input.handoffToken,
-          requestIds: input.requestIds,
-          dismissIds: input.dismissIds ?? []
-        }
-      });
-    },
-    getEmbedUrl(query) {
-      const params = new URLSearchParams();
-      params.set("kind", query.kind);
-      if (query.slug) params.set("slug", query.slug);
-      if (query.versionFrom) params.set("versionFrom", query.versionFrom);
-      if (query.versionTo) params.set("versionTo", query.versionTo);
-      if (query.theme) params.set("theme", query.theme);
-      if (query.backgroundColor) params.set("backgroundColor", query.backgroundColor);
-      if (query.channel !== void 0 && query.channel.trim() !== "") {
-        params.set("channel", validateGlinkScopeToken(query.channel, "channel"));
-      }
-      if (query.app !== void 0 && query.app.trim() !== "") {
-        params.set("app", validateGlinkScopeToken(query.app, "app"));
-      }
-      if (query.mode !== void 0) {
-        params.set("mode", validateGlinkVisibilityMode(query.mode));
-      }
-      if (query.switcher !== void 0) {
-        params.set("switcher", query.switcher ? "true" : "false");
-      }
-      const shouldAuth = query.authenticated ?? query.mintSession ?? false;
-      params.set("authenticated", shouldAuth ? "1" : "0");
-      if (query.mintSession !== void 0) {
-        params.set("mintSession", query.mintSession ? "1" : "0");
-      }
-      if (query.activationId) params.set("activationId", query.activationId);
-      return requestJson(
-        `/embed-url?${params.toString()}`,
-        { signal: query.signal }
-      );
-    }
-  };
-  return client;
-}
-
-// src/core/store.ts
-function isDesktopCapableClient(client) {
-  if (!client || typeof client !== "object") return false;
-  const candidate = client;
-  return candidate.isDesktop === true || typeof candidate.startDesktopAuth === "function" && typeof candidate.confirmDesktopAuth === "function" && typeof candidate.connectAccountDesktop === "function";
-}
-function toApiError(err) {
-  if (err instanceof GlinkApiError) return err;
-  if (err instanceof Error) {
-    return new GlinkApiError(err.message, 0, "CLIENT_ERROR");
-  }
-  return new GlinkApiError(String(err), 0, "CLIENT_ERROR");
-}
-var MAX_CACHED_THREADS = 25;
-var MAX_TIMEOUT_MS = 2147483647;
-function setCachedThread(threadsById, id, thread, activeThreadId) {
-  const next = {};
-  for (const [key, value] of Object.entries(threadsById)) {
-    if (key !== id) {
-      next[key] = value;
-    }
-  }
-  next[id] = thread;
-  const keys = Object.keys(next);
-  if (keys.length > MAX_CACHED_THREADS) {
-    let overflow = keys.length - MAX_CACHED_THREADS;
-    for (const key of keys) {
-      if (overflow <= 0) break;
-      if (key === id || key === activeThreadId) continue;
-      delete next[key];
-      overflow--;
-    }
-  }
-  return next;
-}
-function createInitialSnapshot(scope = {}) {
-  return {
-    status: null,
-    channel: scope.channel ?? null,
-    app: scope.app ?? null,
-    visibilityMode: scope.visibilityMode ?? null,
-    changelogs: [],
-    changelogsLoaded: false,
-    unseenChangelogsCount: 0,
-    unreadChangelogsCount: 0,
-    requests: [],
-    requestsLoaded: false,
-    unreadRequestsCount: 0,
-    activeThreadId: null,
-    activeThread: null,
-    threadsById: {},
-    emailProof: null,
-    emailProofExpiresAt: null,
-    needsDesktopAuth: false,
-    hasDesktopSession: false,
-    loading: {
-      status: false,
-      changelogs: false,
-      requests: false,
-      thread: false,
-      submitting: false
-    },
-    errors: {
-      status: null,
-      changelogs: null,
-      requests: null,
-      thread: null
-    },
-    lastSyncedAt: null
-  };
-}
-var SERVER_SNAPSHOT = Object.freeze(createInitialSnapshot());
-function normalizeOptionalScopeToken(value, label) {
-  if (value === null || value === void 0) return null;
-  if (value.trim() === "") return null;
-  return validateGlinkScopeToken(value, label);
-}
-function normalizeOptionalVisibilityMode(value) {
-  if (value === null || value === void 0) return null;
-  return validateGlinkVisibilityMode(value);
-}
-var GlinkStore = class {
-  client;
-  desktopMode;
-  openExternalUrl;
-  snapshot = createInitialSnapshot();
-  listeners = /* @__PURE__ */ new Set();
-  pollIntervalMs;
-  refreshOnFocus;
-  focusRefreshThrottleMs;
-  pollTimer = null;
-  focusCleanup = null;
-  emailProofTimer = null;
-  lastFocusRefreshAt = 0;
-  statusSeq = 0;
-  changelogsSeq = 0;
-  requestsSeq = 0;
-  threadSeq = 0;
-  localEventCounter = 0;
-  constructor(options = {}) {
-    this.client = options.client ?? createGlinkClient(options);
-    const desktopClient = isDesktopCapableClient(this.client) ? this.client : null;
-    this.desktopMode = options.desktopMode ?? Boolean(desktopClient);
-    this.openExternalUrl = options.openExternalUrl ?? desktopClient?.openExternalUrl;
-    this.pollIntervalMs = options.pollIntervalMs ?? 6e4;
-    this.refreshOnFocus = options.refreshOnFocus ?? true;
-    this.focusRefreshThrottleMs = options.focusRefreshThrottleMs ?? 15e3;
-    this.snapshot = createInitialSnapshot({
-      channel: normalizeOptionalScopeToken(options.channel, "channel"),
-      app: normalizeOptionalScopeToken(options.app, "app"),
-      visibilityMode: normalizeOptionalVisibilityMode(options.visibilityMode)
-    });
-  }
-  /** Updates the active release channel scope and invalidates loaded changelogs if changed. */
-  setChannel(channel) {
-    const normalized = normalizeOptionalScopeToken(channel, "channel");
-    if (normalized === this.snapshot.channel) return;
-    this.changelogsSeq++;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      channel: normalized,
-      changelogsLoaded: false,
-      errors: { ...prev.errors, changelogs: null }
-    }));
-  }
-  /** Updates the active app scope and invalidates loaded changelogs if changed. */
-  setApp(app) {
-    const normalized = normalizeOptionalScopeToken(app, "app");
-    if (normalized === this.snapshot.app) return;
-    this.changelogsSeq++;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      app: normalized,
-      changelogsLoaded: false,
-      errors: { ...prev.errors, changelogs: null }
-    }));
-  }
-  /** Updates the active release channel visibility mode and invalidates loaded changelogs if changed. */
-  setVisibilityMode(mode) {
-    const normalized = normalizeOptionalVisibilityMode(mode);
-    if (normalized === this.snapshot.visibilityMode) return;
-    this.changelogsSeq++;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      visibilityMode: normalized,
-      changelogsLoaded: false,
-      errors: { ...prev.errors, changelogs: null }
-    }));
-  }
-  subscribe = (listener) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-  getSnapshot = () => this.snapshot;
-  getServerSnapshot = () => SERVER_SNAPSHOT;
-  setSnapshot(updater) {
-    const next = updater(this.snapshot);
-    if (next === this.snapshot) return;
-    this.snapshot = next;
-    for (const listener of this.listeners) {
-      listener();
-    }
-  }
-  startPolling(intervalMs) {
-    if (typeof window === "undefined") return;
-    const ms = intervalMs ?? this.pollIntervalMs;
-    if (ms > 0 && this.pollTimer === null) {
-      this.pollTimer = setInterval(() => {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-          return;
-        }
-        void this.fetchStatus().catch(() => {
-        });
-      }, ms);
-    }
-    if (this.refreshOnFocus && this.focusCleanup === null) {
-      const handleFocus = () => {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-          return;
-        }
-        const now = Date.now();
-        if (now - this.lastFocusRefreshAt < this.focusRefreshThrottleMs) {
-          return;
-        }
-        this.lastFocusRefreshAt = now;
-        void this.fetchStatus().catch(() => {
-        });
-      };
-      window.addEventListener("focus", handleFocus);
-      if (typeof document !== "undefined") {
-        document.addEventListener("visibilitychange", handleFocus);
-      }
-      this.focusCleanup = () => {
-        window.removeEventListener("focus", handleFocus);
-        if (typeof document !== "undefined") {
-          document.removeEventListener("visibilitychange", handleFocus);
-        }
-      };
-    }
-  }
-  stopPolling() {
-    if (this.pollTimer !== null) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
-    if (this.focusCleanup !== null) {
-      this.focusCleanup();
-      this.focusCleanup = null;
-    }
-  }
-  destroy() {
-    this.stopPolling();
-    if (this.emailProofTimer !== null) {
-      clearTimeout(this.emailProofTimer);
-      this.emailProofTimer = null;
-    }
-    this.listeners.clear();
-  }
-  /** Returns true when a stored OTP emailProof exists and has passed its expiresAt timestamp. */
-  isEmailProofExpired(now = Date.now()) {
-    const { emailProof, emailProofExpiresAt } = this.snapshot;
-    return Boolean(
-      emailProof && emailProofExpiresAt !== null && now >= emailProofExpiresAt
-    );
-  }
-  /**
-   * Checks if the stored OTP emailProof has expired. If so, clears it and marks
-   * emailVerified=false (unless a Glink account is linked) so UI prompts re-verification.
-   * Returns true if an expired proof was cleared.
-   */
-  checkEmailProofExpiry(now = Date.now()) {
-    if (!this.isEmailProofExpired(now)) {
-      return false;
-    }
-    if (this.emailProofTimer !== null) {
-      clearTimeout(this.emailProofTimer);
-      this.emailProofTimer = null;
-    }
-    this.setSnapshot((prev) => ({
-      ...prev,
-      emailProof: null,
-      emailProofExpiresAt: null,
-      status: prev.status ? {
-        ...prev.status,
-        emailVerified: Boolean(prev.status.glinkAccount),
-        canReport: Boolean(prev.status.glinkAccount)
-      } : null
-    }));
-    return true;
-  }
-  /** Returns the current OTP emailProof if non-expired, or clears it and returns null. */
-  getValidEmailProof(now = Date.now()) {
-    if (this.checkEmailProofExpiry(now)) {
-      return null;
-    }
-    return this.snapshot.emailProof;
-  }
-  async fetchStatus(signal) {
-    const seq = ++this.statusSeq;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      loading: { ...prev.loading, status: true },
-      errors: { ...prev.errors, status: null }
-    }));
-    try {
-      const status = await this.client.getStatus(signal);
-      const hasDesktopSession = isDesktopCapableClient(this.client) ? await this.client.hasDesktopSession().catch(() => false) : false;
-      if (seq !== this.statusSeq) {
-        return status;
-      }
-      const now = Date.now();
-      this.setSnapshot((prev) => {
-        const hasProof = Boolean(prev.emailProof);
-        const proofExpired = Boolean(
-          hasProof && prev.emailProofExpiresAt !== null && now >= prev.emailProofExpiresAt
-        );
-        const keepProof = hasProof && !proofExpired;
-        const effectiveStatus = keepProof && !status.emailVerified ? {
-          ...status,
-          emailVerified: true,
-          canReport: true
-        } : status;
-        return {
-          ...prev,
-          status: effectiveStatus,
-          emailProof: keepProof ? prev.emailProof : null,
-          emailProofExpiresAt: keepProof ? prev.emailProofExpiresAt : null,
-          needsDesktopAuth: false,
-          hasDesktopSession,
-          unreadChangelogsCount: effectiveStatus.unreadChangelogs,
-          unseenChangelogsCount: effectiveStatus.unseenChangelogs,
-          unreadRequestsCount: effectiveStatus.unreadRequests,
-          loading: { ...prev.loading, status: false },
-          errors: { ...prev.errors, status: null },
-          lastSyncedAt: now
-        };
-      });
-      return status;
-    } catch (err) {
-      const apiErr = toApiError(err);
-      if (seq !== this.statusSeq) {
-        throw apiErr;
-      }
-      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        hasDesktopSession: desktopUnauthorized ? false : prev.hasDesktopSession,
-        loading: { ...prev.loading, status: false },
-        errors: { ...prev.errors, status: apiErr }
-      }));
-      throw apiErr;
-    }
-  }
-  async fetchChangelogs(options) {
-    const seq = ++this.changelogsSeq;
-    const channel = options?.channel !== void 0 ? options.channel : this.snapshot.channel ?? void 0;
-    const app = options?.app !== void 0 ? options.app : this.snapshot.app ?? void 0;
-    const mode = options?.mode ?? options?.visibilityMode ?? (this.snapshot.visibilityMode ?? void 0);
-    const requestOptions = options?.limit !== void 0 || channel !== void 0 || app !== void 0 || mode !== void 0 || options?.signal !== void 0 ? {
-      limit: options?.limit,
-      channel,
-      app,
-      mode,
-      signal: options?.signal
-    } : void 0;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      loading: { ...prev.loading, changelogs: true },
-      errors: { ...prev.errors, changelogs: null }
-    }));
-    try {
-      const res = typeof this.client.listChangelogs === "function" ? await this.client.listChangelogs(requestOptions) : await this.client.getChangelogs(requestOptions);
-      if (seq !== this.changelogsSeq) {
-        return res.changelogs;
-      }
-      this.setSnapshot((prev) => {
-        const nextStatus = prev.status ? {
-          ...prev.status,
-          unseenChangelogs: res.unseenCount,
-          unreadChangelogs: res.unreadCount,
-          totalUnread: res.unreadCount + prev.status.unreadRequests
-        } : null;
-        return {
-          ...prev,
-          status: nextStatus,
-          changelogs: res.changelogs,
-          changelogsLoaded: true,
-          unseenChangelogsCount: res.unseenCount,
-          unreadChangelogsCount: res.unreadCount,
-          loading: { ...prev.loading, changelogs: false },
-          errors: { ...prev.errors, changelogs: null },
-          lastSyncedAt: Date.now()
-        };
-      });
-      return res.changelogs;
-    } catch (err) {
-      const apiErr = toApiError(err);
-      if (seq !== this.changelogsSeq) {
-        throw apiErr;
-      }
-      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        loading: { ...prev.loading, changelogs: false },
-        errors: { ...prev.errors, changelogs: apiErr }
-      }));
-      throw apiErr;
-    }
-  }
-  /**
-   * Marks changelogs as SEEN only (`seen_at`).
-   * Deliberately preserves `read` state and the red Bell unread badge!
-   */
-  async markChangelogsSeen(ids) {
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const idSet = ids ? new Set(ids) : null;
-    const previousById = /* @__PURE__ */ new Map();
-    let changedUnseen = 0;
-    this.setSnapshot((curr) => {
-      const nextChangelogs = curr.changelogs.map((item) => {
-        if (idSet && !idSet.has(item.id)) return item;
-        if (item.seen) return item;
-        previousById.set(item.id, { seen: item.seen, seenAt: item.seenAt });
-        changedUnseen++;
-        return { ...item, seen: true, seenAt: item.seenAt ?? now };
-      });
-      if (!curr.changelogsLoaded) {
-        changedUnseen = idSet ? Math.min(curr.unseenChangelogsCount, idSet.size) : curr.unseenChangelogsCount;
-      }
-      const unseenCount = curr.changelogsLoaded ? nextChangelogs.filter((c) => !c.seen).length : Math.max(0, curr.unseenChangelogsCount - changedUnseen);
-      return {
-        ...curr,
-        changelogs: nextChangelogs,
-        unseenChangelogsCount: unseenCount,
-        // Explicitly DO NOT change unreadChangelogs or totalUnread!
-        status: curr.status ? {
-          ...curr.status,
-          unseenChangelogs: unseenCount
-        } : null
-      };
-    });
-    try {
-      await this.client.markChangelogsSeen(ids);
-    } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedChangelogs = previousById.size > 0 ? curr.changelogs.map((item) => {
-          const prevItem = previousById.get(item.id);
-          if (!prevItem) return item;
-          return {
-            ...item,
-            seen: prevItem.seen,
-            seenAt: prevItem.seenAt
-          };
-        }) : curr.changelogs;
-        const unseenCount = curr.changelogsLoaded ? revertedChangelogs.filter((c) => !c.seen).length : curr.unseenChangelogsCount + changedUnseen;
-        return {
-          ...curr,
-          changelogs: revertedChangelogs,
-          unseenChangelogsCount: unseenCount,
-          status: curr.status ? {
-            ...curr.status,
-            unseenChangelogs: unseenCount
-          } : null
-        };
-      });
-      throw toApiError(err);
-    }
-  }
-  /**
-   * Explicitly marks changelogs as READ (`read_at` and `seen_at`),
-   * decrementing the Bell unread badge optimistically and syncing to the BFF.
-   */
-  async markChangelogsRead(ids) {
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const idSet = ids ? new Set(ids) : null;
-    const previousById = /* @__PURE__ */ new Map();
-    let changedUnseen = 0;
-    let changedUnread = 0;
-    this.setSnapshot((curr) => {
-      const nextChangelogs = curr.changelogs.map((item) => {
-        if (idSet && !idSet.has(item.id)) return item;
-        if (item.seen && item.read) return item;
-        previousById.set(item.id, {
-          seen: item.seen,
-          seenAt: item.seenAt,
-          read: item.read,
-          readAt: item.readAt
-        });
-        if (!item.seen) changedUnseen++;
-        if (!item.read) changedUnread++;
-        return {
-          ...item,
-          seen: true,
-          seenAt: item.seenAt ?? now,
-          read: true,
-          readAt: now
-        };
-      });
-      if (!curr.changelogsLoaded) {
-        changedUnread = idSet ? Math.min(curr.unreadChangelogsCount, idSet.size) : curr.unreadChangelogsCount;
-        changedUnseen = idSet ? Math.min(curr.unseenChangelogsCount, idSet.size) : curr.unseenChangelogsCount;
-      }
-      const unreadCount = curr.changelogsLoaded ? nextChangelogs.filter((c) => !c.read).length : Math.max(0, curr.unreadChangelogsCount - changedUnread);
-      const unseenCount = curr.changelogsLoaded ? nextChangelogs.filter((c) => !c.seen).length : Math.max(0, curr.unseenChangelogsCount - changedUnseen);
-      const unreadRequests = curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-      return {
-        ...curr,
-        changelogs: nextChangelogs,
-        unseenChangelogsCount: unseenCount,
-        unreadChangelogsCount: unreadCount,
-        status: curr.status ? {
-          ...curr.status,
-          unseenChangelogs: unseenCount,
-          unreadChangelogs: unreadCount,
-          totalUnread: unreadCount + unreadRequests
-        } : null
-      };
-    });
-    try {
-      await this.client.markChangelogsRead(ids);
-    } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedChangelogs = previousById.size > 0 ? curr.changelogs.map((item) => {
-          const prevItem = previousById.get(item.id);
-          if (!prevItem) return item;
-          return {
-            ...item,
-            seen: prevItem.seen,
-            seenAt: prevItem.seenAt,
-            read: prevItem.read,
-            readAt: prevItem.readAt
-          };
-        }) : curr.changelogs;
-        const unreadCount = curr.changelogsLoaded ? revertedChangelogs.filter((c) => !c.read).length : curr.unreadChangelogsCount + changedUnread;
-        const unseenCount = curr.changelogsLoaded ? revertedChangelogs.filter((c) => !c.seen).length : curr.unseenChangelogsCount + changedUnseen;
-        const unreadRequests = curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-        return {
-          ...curr,
-          changelogs: revertedChangelogs,
-          unseenChangelogsCount: unseenCount,
-          unreadChangelogsCount: unreadCount,
-          status: curr.status ? {
-            ...curr.status,
-            unseenChangelogs: unseenCount,
-            unreadChangelogs: unreadCount,
-            totalUnread: unreadCount + unreadRequests
-          } : null
-        };
-      });
-      throw toApiError(err);
-    }
-  }
-  /**
-   * Explicitly marks changelogs as UNREAD (`read_at = null`),
-   * restoring them to the Bell unread count optimistically and syncing to the BFF.
-   */
-  async markChangelogsUnread(ids) {
-    if (ids.length === 0) return;
-    const idSet = new Set(ids);
-    const previousById = /* @__PURE__ */ new Map();
-    let changedUnread = 0;
-    this.setSnapshot((curr) => {
-      const nextChangelogs = curr.changelogs.map((item) => {
-        if (!idSet.has(item.id)) return item;
-        if (!item.read) return item;
-        previousById.set(item.id, { read: item.read, readAt: item.readAt });
-        changedUnread++;
-        return {
-          ...item,
-          read: false,
-          readAt: null
-        };
-      });
-      if (!curr.changelogsLoaded) {
-        changedUnread = idSet.size;
-      }
-      const unreadCount = curr.changelogsLoaded ? nextChangelogs.filter((c) => !c.read).length : curr.unreadChangelogsCount + changedUnread;
-      const unreadRequests = curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-      return {
-        ...curr,
-        changelogs: nextChangelogs,
-        unreadChangelogsCount: unreadCount,
-        status: curr.status ? {
-          ...curr.status,
-          unreadChangelogs: unreadCount,
-          totalUnread: unreadCount + unreadRequests
-        } : null
-      };
-    });
-    try {
-      await this.client.markChangelogsUnread(ids);
-    } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedChangelogs = previousById.size > 0 ? curr.changelogs.map((item) => {
-          const prevItem = previousById.get(item.id);
-          if (!prevItem) return item;
-          return {
-            ...item,
-            read: prevItem.read,
-            readAt: prevItem.readAt
-          };
-        }) : curr.changelogs;
-        const unreadCount = curr.changelogsLoaded ? revertedChangelogs.filter((c) => !c.read).length : Math.max(0, curr.unreadChangelogsCount - changedUnread);
-        const unreadRequests = curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-        return {
-          ...curr,
-          changelogs: revertedChangelogs,
-          unreadChangelogsCount: unreadCount,
-          status: curr.status ? {
-            ...curr.status,
-            unreadChangelogs: unreadCount,
-            totalUnread: unreadCount + unreadRequests
-          } : null
-        };
-      });
-      throw toApiError(err);
-    }
-  }
-  async fetchRequests(options) {
-    const seq = ++this.requestsSeq;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      loading: { ...prev.loading, requests: true },
-      errors: { ...prev.errors, requests: null }
-    }));
-    try {
-      const res = await this.client.getRequests(options);
-      if (seq !== this.requestsSeq) {
-        return res.requests;
-      }
-      this.setSnapshot((prev) => {
-        const unreadChangelogs = prev.status?.unreadChangelogs ?? prev.unreadChangelogsCount;
-        return {
-          ...prev,
-          requests: res.requests,
-          requestsLoaded: true,
-          unreadRequestsCount: res.unreadCount,
-          status: prev.status ? {
-            ...prev.status,
-            unreadRequests: res.unreadCount,
-            totalUnread: unreadChangelogs + res.unreadCount
-          } : null,
-          loading: { ...prev.loading, requests: false },
-          errors: { ...prev.errors, requests: null },
-          lastSyncedAt: Date.now()
-        };
-      });
-      return res.requests;
-    } catch (err) {
-      const apiErr = toApiError(err);
-      if (seq !== this.requestsSeq) {
-        throw apiErr;
-      }
-      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        loading: { ...prev.loading, requests: false },
-        errors: { ...prev.errors, requests: apiErr }
-      }));
-      throw apiErr;
-    }
-  }
-  async openThread(id, options) {
-    const seq = ++this.threadSeq;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      activeThreadId: id,
-      activeThread: prev.threadsById[id] ?? null,
-      loading: { ...prev.loading, thread: true },
-      errors: { ...prev.errors, thread: null }
-    }));
-    try {
-      const thread = await this.client.getRequest(id, options);
-      if (seq !== this.threadSeq) {
-        return thread;
-      }
-      this.setSnapshot((prev) => {
-        const nextRequests = prev.requests.map(
-          (r) => r.id === id ? {
-            ...r,
-            seen: thread.seen,
-            read: thread.read,
-            unread: thread.unread,
-            unreadReason: thread.unreadReason,
-            closed: thread.closed,
-            statusLabel: thread.statusLabel,
-            statusColor: thread.statusColor,
-            commentCount: thread.comments.length
-          } : r
-        );
-        const unreadRequests = prev.requestsLoaded ? nextRequests.filter((r) => r.unread).length : prev.unreadRequestsCount;
-        const unreadChangelogs = prev.status?.unreadChangelogs ?? prev.unreadChangelogsCount;
-        return {
-          ...prev,
-          activeThreadId: id,
-          activeThread: thread,
-          threadsById: setCachedThread(prev.threadsById, id, thread, id),
-          requests: nextRequests,
-          unreadRequestsCount: unreadRequests,
-          status: prev.status ? {
-            ...prev.status,
-            unreadRequests,
-            totalUnread: unreadChangelogs + unreadRequests
-          } : null,
-          loading: { ...prev.loading, thread: false },
-          errors: { ...prev.errors, thread: null }
-        };
-      });
-      return thread;
-    } catch (err) {
-      const apiErr = toApiError(err);
-      if (seq !== this.threadSeq) {
-        throw apiErr;
-      }
-      const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        loading: { ...prev.loading, thread: false },
-        errors: { ...prev.errors, thread: apiErr }
-      }));
-      throw apiErr;
-    }
-  }
-  closeActiveThread() {
-    this.setSnapshot((prev) => ({
-      ...prev,
-      activeThreadId: null,
-      activeThread: null
-    }));
-  }
-  async markRequestRead(id) {
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    let prevReqState = null;
-    let prevThreadState = null;
-    let decrementedUnloaded = 0;
-    this.setSnapshot((curr) => {
-      const nextRequests = curr.requests.map((r) => {
-        if (r.id !== id) return r;
-        prevReqState = {
-          seen: r.seen,
-          seenAt: r.seenAt,
-          read: r.read,
-          readAt: r.readAt,
-          unread: r.unread,
-          unreadReason: r.unreadReason
-        };
-        return {
-          ...r,
-          seen: true,
-          seenAt: r.seenAt ?? now,
-          read: true,
-          readAt: now,
-          unread: false,
-          unreadReason: null
-        };
-      });
-      const existingThread = curr.threadsById[id];
-      let nextThread;
-      if (existingThread) {
-        prevThreadState = {
-          seen: existingThread.seen,
-          read: existingThread.read,
-          unread: existingThread.unread,
-          unreadReason: existingThread.unreadReason
-        };
-        nextThread = {
-          ...existingThread,
-          seen: true,
-          read: true,
-          unread: false,
-          unreadReason: null
-        };
-      }
-      if (!curr.requestsLoaded && curr.unreadRequestsCount > 0) {
-        decrementedUnloaded = 1;
-      }
-      const unreadRequests = curr.requestsLoaded ? nextRequests.filter((r) => r.unread).length : Math.max(0, curr.unreadRequestsCount - decrementedUnloaded);
-      const unreadChangelogs = curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-      return {
-        ...curr,
-        requests: nextRequests,
-        unreadRequestsCount: unreadRequests,
-        activeThread: curr.activeThreadId === id && nextThread ? nextThread : curr.activeThread,
-        threadsById: nextThread ? setCachedThread(curr.threadsById, id, nextThread, curr.activeThreadId) : curr.threadsById,
-        status: curr.status ? {
-          ...curr.status,
-          unreadRequests,
-          totalUnread: unreadChangelogs + unreadRequests
-        } : null
-      };
-    });
-    try {
-      await this.client.markRequestRead(id);
-    } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedRequests = prevReqState ? curr.requests.map(
-          (r) => r.id === id ? { ...r, ...prevReqState } : r
-        ) : curr.requests;
-        const existingThread = curr.threadsById[id];
-        const revertedThread = existingThread && prevThreadState ? { ...existingThread, ...prevThreadState } : void 0;
-        const unreadRequests = curr.requestsLoaded ? revertedRequests.filter((r) => r.unread).length : curr.unreadRequestsCount + decrementedUnloaded;
-        const unreadChangelogs = curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-        return {
-          ...curr,
-          requests: revertedRequests,
-          unreadRequestsCount: unreadRequests,
-          activeThread: curr.activeThreadId === id && revertedThread ? revertedThread : curr.activeThread,
-          threadsById: revertedThread ? setCachedThread(curr.threadsById, id, revertedThread, curr.activeThreadId) : curr.threadsById,
-          status: curr.status ? {
-            ...curr.status,
-            unreadRequests,
-            totalUnread: unreadChangelogs + unreadRequests
-          } : null
-        };
-      });
-      throw toApiError(err);
-    }
-  }
-  async markRequestUnread(id) {
-    let prevReqState = null;
-    let prevThreadState = null;
-    let incrementedUnloaded = 0;
-    this.setSnapshot((curr) => {
-      const nextRequests = curr.requests.map((r) => {
-        if (r.id !== id) return r;
-        prevReqState = {
-          read: r.read,
-          readAt: r.readAt,
-          unread: r.unread,
-          unreadReason: r.unreadReason
-        };
-        return {
-          ...r,
-          read: false,
-          readAt: null,
-          unread: true,
-          unreadReason: r.unreadReason ?? r.lastOwnerActivityKind ?? "unread"
-        };
-      });
-      const existingThread = curr.threadsById[id];
-      let nextThread;
-      if (existingThread) {
-        prevThreadState = {
-          read: existingThread.read,
-          unread: existingThread.unread,
-          unreadReason: existingThread.unreadReason
-        };
-        nextThread = {
-          ...existingThread,
-          read: false,
-          unread: true,
-          unreadReason: existingThread.unreadReason ?? "unread"
-        };
-      }
-      if (!curr.requestsLoaded) {
-        incrementedUnloaded = 1;
-      }
-      const unreadRequests = curr.requestsLoaded ? nextRequests.filter((r) => r.unread).length : curr.unreadRequestsCount + incrementedUnloaded;
-      const unreadChangelogs = curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-      return {
-        ...curr,
-        requests: nextRequests,
-        unreadRequestsCount: unreadRequests,
-        activeThread: curr.activeThreadId === id && nextThread ? nextThread : curr.activeThread,
-        threadsById: nextThread ? setCachedThread(curr.threadsById, id, nextThread, curr.activeThreadId) : curr.threadsById,
-        status: curr.status ? {
-          ...curr.status,
-          unreadRequests,
-          totalUnread: unreadChangelogs + unreadRequests
-        } : null
-      };
-    });
-    try {
-      await this.client.markRequestUnread(id);
-    } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedRequests = prevReqState ? curr.requests.map(
-          (r) => r.id === id ? { ...r, ...prevReqState } : r
-        ) : curr.requests;
-        const existingThread = curr.threadsById[id];
-        const revertedThread = existingThread && prevThreadState ? { ...existingThread, ...prevThreadState } : void 0;
-        const unreadRequests = curr.requestsLoaded ? revertedRequests.filter((r) => r.unread).length : Math.max(0, curr.unreadRequestsCount - incrementedUnloaded);
-        const unreadChangelogs = curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-        return {
-          ...curr,
-          requests: revertedRequests,
-          unreadRequestsCount: unreadRequests,
-          activeThread: curr.activeThreadId === id && revertedThread ? revertedThread : curr.activeThread,
-          threadsById: revertedThread ? setCachedThread(curr.threadsById, id, revertedThread, curr.activeThreadId) : curr.threadsById,
-          status: curr.status ? {
-            ...curr.status,
-            unreadRequests,
-            totalUnread: unreadChangelogs + unreadRequests
-          } : null
-        };
-      });
-      throw toApiError(err);
-    }
-  }
-  async createRequest(input) {
-    const expired = this.checkEmailProofExpiry();
-    if (expired && !input.emailProof && !this.snapshot.status?.glinkAccount) {
-      throw new GlinkApiError(
-        "Email verification has expired. Please verify your email again.",
-        401,
-        "EMAIL_PROOF_EXPIRED"
-      );
-    }
-    this.setSnapshot((prev) => ({
-      ...prev,
-      loading: { ...prev.loading, submitting: true }
-    }));
-    try {
-      const payload = {
-        ...input,
-        emailProof: input.emailProof ?? this.getValidEmailProof() ?? void 0
-      };
-      const created = await this.client.createRequest(payload);
-      const listItem = {
-        id: created.id,
-        title: created.title,
-        contentPreview: created.content.slice(0, 280),
-        createdAt: created.createdAt,
-        updatedAt: created.updatedAt,
-        closed: created.closed,
-        public: created.public,
-        statusLabel: created.statusLabel,
-        statusColor: null,
-        category: created.category,
-        commentCount: 0,
-        lastCommentAt: null,
-        lastCommentByOwner: false,
-        lastStatusChangeAt: null,
-        lastOwnerActivityAt: null,
-        lastOwnerActivityKind: null,
-        claimed: created.claimed,
-        seen: true,
-        seenAt: created.createdAt,
-        read: true,
-        readAt: created.createdAt,
-        unread: false,
-        unreadReason: null
-      };
-      this.setSnapshot((prev) => ({
-        ...prev,
-        requests: [listItem, ...prev.requests.filter((r) => r.id !== created.id)],
-        loading: { ...prev.loading, submitting: false }
-      }));
-      return created;
-    } catch (err) {
-      const apiErr = toApiError(err);
-      const desktopUnauthorized = this.desktopMode && apiErr.status === 401 && apiErr.code !== "EMAIL_PROOF_EXPIRED";
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        loading: { ...prev.loading, submitting: false }
-      }));
-      throw apiErr;
-    }
-  }
-  async addComment(requestId, input) {
-    this.setSnapshot((prev) => ({
-      ...prev,
-      loading: { ...prev.loading, submitting: true }
-    }));
-    try {
-      const comment = await this.client.addComment(requestId, input);
-      const now = (/* @__PURE__ */ new Date()).toISOString();
-      this.setSnapshot((prev) => {
-        const existingThread = prev.threadsById[requestId];
-        const nextThread = existingThread ? {
-          ...existingThread,
-          updatedAt: comment.createdAt,
-          seen: true,
-          read: true,
-          unread: false,
-          unreadReason: null,
-          comments: [...existingThread.comments, comment]
-        } : void 0;
-        const nextRequests = prev.requests.map(
-          (r) => r.id === requestId ? {
-            ...r,
-            updatedAt: comment.createdAt,
-            commentCount: r.commentCount + 1,
-            lastCommentAt: comment.createdAt,
-            lastCommentByOwner: comment.author.kind === "owner",
-            seen: true,
-            seenAt: r.seenAt ?? now,
-            read: true,
-            readAt: now,
-            unread: false,
-            unreadReason: null
-          } : r
-        );
-        const unreadRequests = prev.requestsLoaded ? nextRequests.filter((r) => r.unread).length : prev.unreadRequestsCount;
-        const unreadChangelogs = prev.status?.unreadChangelogs ?? prev.unreadChangelogsCount;
-        return {
-          ...prev,
-          requests: nextRequests,
-          unreadRequestsCount: unreadRequests,
-          activeThread: prev.activeThreadId === requestId && nextThread ? nextThread : prev.activeThread,
-          threadsById: nextThread ? setCachedThread(prev.threadsById, requestId, nextThread, prev.activeThreadId) : prev.threadsById,
-          status: prev.status ? {
-            ...prev.status,
-            unreadRequests,
-            totalUnread: unreadChangelogs + unreadRequests
-          } : null,
-          loading: { ...prev.loading, submitting: false }
-        };
-      });
-      return comment;
-    } catch (err) {
-      const apiErr = toApiError(err);
-      const desktopUnauthorized = this.desktopMode && apiErr.status === 401 && apiErr.code !== "EMAIL_PROOF_EXPIRED";
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        loading: { ...prev.loading, submitting: false }
-      }));
-      throw apiErr;
-    }
-  }
-  async closeRequest(id) {
-    const res = await this.client.closeRequest(id);
-    this.applyClosedState(id, res.closed);
-  }
-  async reopenRequest(id) {
-    const res = await this.client.reopenRequest(id);
-    this.applyClosedState(id, res.closed);
-  }
-  applyClosedState(id, closed) {
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const statusLabel = closed ? "Closed" : "Open";
-    this.setSnapshot((prev) => {
-      const existing = prev.threadsById[id];
-      const nextThread = existing ? {
-        ...existing,
-        closed,
-        statusLabel,
-        updatedAt: now,
-        events: [
-          ...existing.events,
-          {
-            id: `local-${Date.now()}-${++this.localEventCounter}`,
-            event: closed ? "Closed" : "Reopen",
-            createdAt: now,
-            byOwner: false
-          }
-        ]
-      } : void 0;
-      return {
-        ...prev,
-        requests: prev.requests.map(
-          (r) => r.id === id ? { ...r, closed, statusLabel, updatedAt: now } : r
-        ),
-        activeThread: prev.activeThreadId === id && nextThread ? nextThread : prev.activeThread,
-        threadsById: nextThread ? setCachedThread(prev.threadsById, id, nextThread, prev.activeThreadId) : prev.threadsById
-      };
-    });
-  }
-  async startVerify() {
-    return this.client.startVerify();
-  }
-  async confirmVerify(challengeId, code) {
-    const res = await this.client.confirmVerify({ challengeId, code });
-    if (res.verified) {
-      const parsedExpiry = res.expiresAt ? Date.parse(res.expiresAt) : NaN;
-      const emailProofExpiresAt = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
-      if (this.emailProofTimer !== null) {
-        clearTimeout(this.emailProofTimer);
-        this.emailProofTimer = null;
-      }
-      const now = Date.now();
-      const alreadyExpired = emailProofExpiresAt !== null && now >= emailProofExpiresAt;
-      if (alreadyExpired) {
-        this.setSnapshot((prev) => ({
-          ...prev,
-          emailProof: null,
-          emailProofExpiresAt: null,
-          status: prev.status ? {
-            ...prev.status,
-            emailVerified: Boolean(prev.status.glinkAccount),
-            canReport: Boolean(prev.status.glinkAccount)
-          } : null
-        }));
-      } else {
-        this.setSnapshot((prev) => ({
-          ...prev,
-          emailProof: res.emailProof,
-          emailProofExpiresAt,
-          status: prev.status ? {
-            ...prev.status,
-            emailVerified: true,
-            canReport: true,
-            reportingEmail: res.email || prev.status.reportingEmail
-          } : null
-        }));
-        if (emailProofExpiresAt !== null) {
-          const delay = emailProofExpiresAt - now;
-          if (delay > 0 && delay <= MAX_TIMEOUT_MS) {
-            this.emailProofTimer = setTimeout(() => {
-              this.emailProofTimer = null;
-              this.checkEmailProofExpiry();
-            }, delay);
-          }
-        }
-      }
-    }
-    return res;
-  }
-  async startDesktopAuth(email, deviceName) {
-    if (!isDesktopCapableClient(this.client)) {
-      throw new GlinkApiError(
-        "Desktop authentication requires a desktop client.",
-        0,
-        "NOT_DESKTOP_CLIENT"
-      );
-    }
-    return this.client.startDesktopAuth(email, deviceName);
-  }
-  async confirmDesktopAuth(input) {
-    if (!isDesktopCapableClient(this.client)) {
-      throw new GlinkApiError(
-        "Desktop authentication requires a desktop client.",
-        0,
-        "NOT_DESKTOP_CLIENT"
-      );
-    }
-    const session = await this.client.confirmDesktopAuth(input);
-    const shouldRefreshChangelogs = Boolean(
-      this.snapshot.changelogsLoaded || this.snapshot.errors.changelogs
-    );
-    const shouldRefreshRequests = Boolean(
-      this.snapshot.requestsLoaded || this.snapshot.errors.requests
-    );
-    this.setSnapshot((prev) => ({
-      ...prev,
-      needsDesktopAuth: false,
-      hasDesktopSession: true,
-      errors: {
-        status: null,
-        changelogs: null,
-        requests: null,
-        thread: null
-      }
-    }));
-    await Promise.allSettled([
-      this.fetchStatus(),
-      shouldRefreshChangelogs ? this.fetchChangelogs() : Promise.resolve(),
-      shouldRefreshRequests ? this.fetchRequests() : Promise.resolve()
-    ]);
-    return session;
-  }
-  async signOutDesktop() {
-    if (!isDesktopCapableClient(this.client)) {
-      throw new GlinkApiError(
-        "Desktop sign-out requires a desktop client.",
-        0,
-        "NOT_DESKTOP_CLIENT"
-      );
-    }
-    await this.client.signOutDesktop();
-    if (this.emailProofTimer !== null) {
-      clearTimeout(this.emailProofTimer);
-      this.emailProofTimer = null;
-    }
-    this.setSnapshot((prev) => ({
-      ...prev,
-      status: null,
-      changelogs: [],
-      changelogsLoaded: false,
-      unseenChangelogsCount: 0,
-      unreadChangelogsCount: 0,
-      requests: [],
-      requestsLoaded: false,
-      unreadRequestsCount: 0,
-      activeThreadId: null,
-      activeThread: null,
-      threadsById: {},
-      emailProof: null,
-      emailProofExpiresAt: null,
-      hasDesktopSession: false,
-      errors: {
-        status: null,
-        changelogs: null,
-        requests: null,
-        thread: null
-      }
-    }));
-    await this.fetchStatus().catch(() => {
-    });
-  }
-  async connectAccountViaDesktop(desktopClient, options) {
-    const result = await desktopClient.connectAccountDesktop({
-      pollIntervalMs: options.pollIntervalMs,
-      timeoutMs: options.timeoutMs,
-      signal: options.signal,
-      deepLinkScheme: options.deepLinkScheme
-    });
-    if (result.ok) {
-      await this.fetchStatus().catch(() => {
-      });
-    }
-    return result;
-  }
-  /**
-   * Opens the Glink OAuth 2.0 + PKCE connect flow.
-   * In desktop mode, launches the system browser via `connectAccountDesktop` and polls.
-   * In web mode, opens a centered popup window using `BroadcastChannel("glink:oauth")`
-   * (with `noopener,noreferrer`) or strict same-origin + source-verified `postMessage`.
-   */
-  connectAccount(options = {}) {
-    if (this.desktopMode && isDesktopCapableClient(this.client)) {
-      return this.connectAccountViaDesktop(this.client, options);
-    }
-    if (typeof window === "undefined") {
-      return Promise.resolve({
-        ok: false,
-        error: "OAuth popup requires a browser environment."
-      });
-    }
-    const width = options.width ?? 520;
-    const height = options.height ?? 640;
-    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
-    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
-    const url = this.client.getAccountConnectUrl({ popup: true });
-    const hasBroadcastChannel = typeof BroadcastChannel === "function";
-    let channel = null;
-    if (hasBroadcastChannel) {
-      try {
-        channel = new BroadcastChannel("glink:oauth");
-      } catch {
-        channel = null;
-      }
-    }
-    const features = channel ? `popup=yes,width=${width},height=${height},left=${left},top=${top},noopener,noreferrer` : `popup=yes,width=${width},height=${height},left=${left},top=${top}`;
-    let popup = null;
-    try {
-      popup = window.open(url, "glink_oauth_connect", features);
-    } catch (err) {
-      channel?.close();
-      return Promise.resolve({
-        ok: false,
-        error: err instanceof Error ? err.message : "Failed to open OAuth popup."
-      });
-    }
-    if (!channel && !popup) {
-      return Promise.resolve({
-        ok: false,
-        error: "Popup was blocked by the browser."
-      });
-    }
-    const timeoutMs = options.timeoutMs ?? 5 * 6e4;
-    return new Promise((resolve) => {
-      let settled = false;
-      let closedPoll = null;
-      const finish = (result, shouldRefresh) => {
-        if (settled) return;
-        settled = true;
-        window.removeEventListener("message", onMessage);
-        if (channel) {
-          channel.onmessage = null;
-          try {
-            channel.close();
-          } catch {
-          }
-        }
-        if (closedPoll !== null) {
-          clearInterval(closedPoll);
-          closedPoll = null;
-        }
-        clearTimeout(timeoutId);
-        if (shouldRefresh) {
-          void this.fetchStatus().catch(() => {
-          }).finally(() => resolve(result));
-        } else {
-          resolve(result);
-        }
-      };
-      const handlePayload = (data) => {
-        if (!data || typeof data !== "object") {
-          return;
-        }
-        const payload = data;
-        if (payload.type !== "glink:oauth") {
-          return;
-        }
-        if (popup) {
-          try {
-            popup.close();
-          } catch {
-          }
-        }
-        const ok = payload.ok !== false && !payload.error;
-        const error = typeof payload.error === "string" ? payload.error : void 0;
-        finish({ ok, error }, ok);
-      };
-      const onMessage = (event) => {
-        if (event.origin !== window.location.origin) {
-          return;
-        }
-        if (!popup || event.source !== popup) {
-          return;
-        }
-        handlePayload(event.data);
-      };
-      if (channel) {
-        channel.onmessage = (event) => {
-          handlePayload(event.data);
-        };
-      }
-      if (popup) {
-        window.addEventListener("message", onMessage);
-        closedPoll = setInterval(() => {
-          if (popup?.closed) {
-            finish({ ok: false, closed: true }, false);
-          }
-        }, 400);
-      }
-      const timeoutId = setTimeout(() => {
-        finish({ ok: false, error: "OAuth connect timed out." }, false);
-      }, timeoutMs);
-    });
-  }
-  async disconnectAccount() {
-    await this.client.disconnectAccount();
-    this.setSnapshot((prev) => ({
-      ...prev,
-      status: prev.status ? {
-        ...prev.status,
-        glinkAccount: null
-      } : null
-    }));
-    await this.fetchStatus().catch(() => {
-    });
-  }
-  async startClaimHandoff() {
-    return this.client.startClaimHandoff();
-  }
-  async previewClaim(token) {
-    return this.client.previewClaim(token);
-  }
-  async confirmClaim(token, requestIds, dismissIds = []) {
-    const res = await this.client.confirmClaim({
-      handoffToken: token,
-      requestIds,
-      dismissIds
-    });
-    await Promise.allSettled([
-      this.fetchStatus(),
-      this.snapshot.requestsLoaded ? this.fetchRequests() : Promise.resolve()
-    ]);
-    return res;
-  }
-};
-function createGlinkStore(options) {
-  return new GlinkStore(options);
-}
-
-// src/react/context.tsx
 import { jsx } from "react/jsx-runtime";
 var GlinkContext = createContext(null);
+var pendingDestroyStores = /* @__PURE__ */ new WeakSet();
 function GlinkProvider({
   store: externalStore,
   client,
@@ -1879,12 +45,11 @@ function GlinkProvider({
   visibilityMode,
   children
 }) {
-  const internalStoreRef = useRef(null);
   const scopeRef = useRef({ channel, app, visibilityMode });
   scopeRef.current = { channel, app, visibilityMode };
-  const store = useMemo(() => {
+  const { store, isInternal } = useMemo(() => {
     if (externalStore) {
-      return externalStore;
+      return { store: externalStore, isInternal: false };
     }
     const opts = {
       client,
@@ -1901,9 +66,7 @@ function GlinkProvider({
       app: scopeRef.current.app,
       visibilityMode: scopeRef.current.visibilityMode
     };
-    const created = new GlinkStore(opts);
-    internalStoreRef.current = created;
-    return created;
+    return { store: new GlinkStore(opts), isInternal: true };
   }, [
     externalStore,
     client,
@@ -1933,18 +96,27 @@ function GlinkProvider({
     }
   }, [store, externalStore, visibilityMode]);
   useEffect(() => {
-    if (autoFetch) {
-      void store.fetchStatus().catch(() => {
-      });
-      store.startPolling(pollIntervalMs);
-    }
+    if (!isInternal) return;
+    pendingDestroyStores.delete(store);
     return () => {
-      store.stopPolling();
-      if (!externalStore && internalStoreRef.current === store) {
-        store.destroy();
-      }
+      pendingDestroyStores.add(store);
+      queueMicrotask(() => {
+        if (pendingDestroyStores.has(store)) {
+          pendingDestroyStores.delete(store);
+          store.destroy();
+        }
+      });
     };
-  }, [store, autoFetch, pollIntervalMs, externalStore]);
+  }, [store, isInternal]);
+  useEffect(() => {
+    if (!autoFetch) return;
+    void store.fetchStatus().catch(() => {
+    });
+    const releasePolling = store.acquirePolling(pollIntervalMs);
+    return () => {
+      releasePolling();
+    };
+  }, [store, autoFetch, pollIntervalMs]);
   const value = useMemo(
     () => ({ store, theme, autoFetch }),
     [store, theme, autoFetch]
@@ -2135,13 +307,42 @@ function useGlinkThread(id) {
     markUnread
   };
 }
-function useGlinkUpload() {
-  const { store, snapshot } = useGlink();
+var DEFAULT_UPLOAD_CONCURRENCY = 3;
+function useGlinkUpload(options) {
+  const { store } = useGlink();
+  const maxConcurrent = Math.max(
+    1,
+    Math.floor(options?.maxConcurrent ?? DEFAULT_UPLOAD_CONCURRENCY)
+  );
   const [uploads, setUploads] = useState([]);
-  const [error, setError] = useState(null);
   const previewUrlsRef = useRef(/* @__PURE__ */ new Set());
+  const activeUploadIdsRef = useRef(/* @__PURE__ */ new Set());
+  const abortControllersRef = useRef(/* @__PURE__ */ new Map());
+  const inFlightCountRef = useRef(0);
+  const pendingQueueRef = useRef([]);
+  const uploadSeqRef = useRef(0);
+  const pumpQueue = useCallback(() => {
+    while (inFlightCountRef.current < maxConcurrent && pendingQueueRef.current.length > 0) {
+      const next = pendingQueueRef.current.shift();
+      if (!activeUploadIdsRef.current.has(next.localId)) {
+        next.cancel();
+        continue;
+      }
+      inFlightCountRef.current++;
+      next.run();
+    }
+  }, [maxConcurrent]);
   useEffect(() => {
     return () => {
+      activeUploadIdsRef.current.clear();
+      for (const task of pendingQueueRef.current) {
+        task.cancel();
+      }
+      pendingQueueRef.current = [];
+      for (const controller of abortControllersRef.current.values()) {
+        controller.abort();
+      }
+      abortControllersRef.current.clear();
       for (const url of previewUrlsRef.current) {
         try {
           URL.revokeObjectURL(url);
@@ -2155,85 +356,157 @@ function useGlinkUpload() {
     async (files, emailProof) => {
       const list = Array.from(files);
       if (list.length === 0) return [];
-      setError(null);
       const proof = emailProof ?? store.getValidEmailProof() ?? void 0;
-      const results = await Promise.all(
-        list.map(async (file) => {
-          const localId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          let previewUrl = null;
-          if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function" && isGlinkImageMime(file.type)) {
-            previewUrl = URL.createObjectURL(file);
-            previewUrlsRef.current.add(previewUrl);
-          }
-          setUploads((prev) => [
-            ...prev,
-            {
-              localId,
-              fileName: file.name || "attachment",
-              fileType: file.type,
-              fileSize: file.size,
-              previewUrl,
-              status: "uploading",
-              progress: 0
+      const entries = list.map((file) => {
+        const localId = `up-${Date.now()}-${++uploadSeqRef.current}-${Math.random().toString(36).slice(2, 6)}`;
+        activeUploadIdsRef.current.add(localId);
+        return { localId, file };
+      });
+      setUploads((prev) => [
+        ...prev,
+        ...entries.map(({ localId, file }) => ({
+          localId,
+          fileName: file.name || "attachment",
+          fileType: file.type,
+          fileSize: file.size,
+          previewUrl: null,
+          status: "queued",
+          progress: 0
+        }))
+      ]);
+      const promises = entries.map(
+        ({ localId, file }) => new Promise((resolve) => {
+          const finishNull = () => resolve(null);
+          const run = () => {
+            if (!activeUploadIdsRef.current.has(localId)) {
+              inFlightCountRef.current = Math.max(
+                0,
+                inFlightCountRef.current - 1
+              );
+              resolve(null);
+              pumpQueue();
+              return;
             }
-          ]);
-          try {
-            const uploaded = await store.client.uploadFile(file, {
+            let previewUrl = null;
+            if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function" && isGlinkImageMime(file.type)) {
+              previewUrl = URL.createObjectURL(file);
+              previewUrlsRef.current.add(previewUrl);
+            }
+            const controller = new AbortController();
+            abortControllersRef.current.set(localId, controller);
+            setUploads(
+              (prev) => prev.map(
+                (item) => item.localId === localId ? { ...item, status: "uploading", previewUrl } : item
+              )
+            );
+            void store.client.uploadFile(file, {
               emailProof: proof,
+              signal: controller.signal,
               onProgress: (progress) => {
+                if (!activeUploadIdsRef.current.has(localId)) return;
                 setUploads(
                   (prev) => prev.map(
-                    (item) => item.localId === localId ? { ...item, progress } : item
+                    (item) => item.localId === localId ? item.progress === progress ? item : { ...item, progress } : item
                   )
                 );
               }
+            }).then((uploaded) => {
+              if (!activeUploadIdsRef.current.has(localId)) {
+                resolve(null);
+                return;
+              }
+              setUploads(
+                (prev) => prev.map(
+                  (item) => item.localId === localId ? {
+                    ...item,
+                    status: "ready",
+                    progress: 1,
+                    imageId: uploaded.imageId,
+                    publicUrl: uploaded.publicUrl
+                  } : item
+                )
+              );
+              resolve(uploaded);
+            }).catch((err) => {
+              if (!activeUploadIdsRef.current.has(localId)) {
+                resolve(null);
+                return;
+              }
+              const message = err instanceof Error ? err.message : "Upload failed.";
+              setUploads(
+                (prev) => prev.map(
+                  (item) => item.localId === localId ? {
+                    ...item,
+                    status: "error",
+                    error: message
+                  } : item
+                )
+              );
+              resolve(null);
+            }).finally(() => {
+              abortControllersRef.current.delete(localId);
+              inFlightCountRef.current = Math.max(
+                0,
+                inFlightCountRef.current - 1
+              );
+              pumpQueue();
             });
-            setUploads(
-              (prev) => prev.map(
-                (item) => item.localId === localId ? {
-                  ...item,
-                  status: "ready",
-                  progress: 1,
-                  imageId: uploaded.imageId,
-                  publicUrl: uploaded.publicUrl
-                } : item
-              )
-            );
-            return uploaded;
-          } catch (err) {
-            const message = err instanceof Error ? err.message : "Upload failed.";
-            setError(message);
-            setUploads(
-              (prev) => prev.map(
-                (item) => item.localId === localId ? {
-                  ...item,
-                  status: "error",
-                  error: message
-                } : item
-              )
-            );
-            return null;
-          }
+          };
+          pendingQueueRef.current.push({
+            localId,
+            run,
+            cancel: finishNull
+          });
         })
       );
+      pumpQueue();
+      const results = await Promise.all(promises);
       return results.filter((r) => r !== null);
     },
-    [store, snapshot.emailProof]
+    [store, pumpQueue]
   );
-  const removeUpload = useCallback((localId) => {
-    setUploads((prev) => {
-      const target = prev.find((item) => item.localId === localId);
-      if (target?.previewUrl && previewUrlsRef.current.has(target.previewUrl)) {
-        try {
-          URL.revokeObjectURL(target.previewUrl);
-        } catch {
-        }
-        previewUrlsRef.current.delete(target.previewUrl);
+  const removeUpload = useCallback(
+    (localId) => {
+      activeUploadIdsRef.current.delete(localId);
+      const controller = abortControllersRef.current.get(localId);
+      if (controller) {
+        abortControllersRef.current.delete(localId);
+        controller.abort();
       }
-      return prev.filter((item) => item.localId !== localId);
-    });
-  }, []);
+      const nextQueue = [];
+      for (const task of pendingQueueRef.current) {
+        if (task.localId === localId) {
+          task.cancel();
+        } else {
+          nextQueue.push(task);
+        }
+      }
+      pendingQueueRef.current = nextQueue;
+      setUploads((prev) => {
+        const target = prev.find((item) => item.localId === localId);
+        if (target?.previewUrl && previewUrlsRef.current.has(target.previewUrl)) {
+          try {
+            URL.revokeObjectURL(target.previewUrl);
+          } catch {
+          }
+          previewUrlsRef.current.delete(target.previewUrl);
+        }
+        return prev.filter((item) => item.localId !== localId);
+      });
+      pumpQueue();
+    },
+    [pumpQueue]
+  );
   const clearUploads = useCallback(() => {
+    activeUploadIdsRef.current.clear();
+    for (const task of pendingQueueRef.current) {
+      task.cancel();
+    }
+    pendingQueueRef.current = [];
+    for (const controller of abortControllersRef.current.values()) {
+      controller.abort();
+    }
+    abortControllersRef.current.clear();
     for (const url of previewUrlsRef.current) {
       try {
         URL.revokeObjectURL(url);
@@ -2242,9 +515,19 @@ function useGlinkUpload() {
     }
     previewUrlsRef.current.clear();
     setUploads([]);
-    setError(null);
   }, []);
-  const uploading = uploads.some((u) => u.status === "uploading");
+  const uploading = uploads.some(
+    (u) => u.status === "queued" || u.status === "uploading"
+  );
+  const error = useMemo(() => {
+    for (let i = uploads.length - 1; i >= 0; i--) {
+      const item = uploads[i];
+      if (item && item.status === "error" && item.error) {
+        return item.error;
+      }
+    }
+    return null;
+  }, [uploads]);
   const readyImageIds = uploads.filter((u) => u.status === "ready" && u.imageId).map((u) => u.imageId);
   return {
     uploads,
@@ -2324,7 +607,7 @@ function useGlinkAccount() {
 }
 
 // src/react/GlinkNotificationBell.tsx
-import { useEffect as useEffect6, useRef as useRef6, useState as useState7 } from "react";
+import { useCallback as useCallback2, useEffect as useEffect7, useRef as useRef7, useState as useState7 } from "react";
 
 // src/react/focus.ts
 import { useEffect as useEffect2, useRef as useRef2 } from "react";
@@ -2336,15 +619,50 @@ var FOCUSABLE_SELECTOR = [
   'textarea:not([disabled]):not([tabindex="-1"])',
   '[tabindex]:not([tabindex="-1"])'
 ].join(", ");
+function isElementEffectivelyDisabled(el) {
+  if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") {
+    return true;
+  }
+  try {
+    if (el.matches(":disabled")) {
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
+function isElementVisibleAndActive(el, container) {
+  if (el.closest("[inert], [hidden]")) {
+    return false;
+  }
+  let current = el;
+  while (current) {
+    if (current.hasAttribute("hidden") || current.hasAttribute("inert") || current.inert === true) {
+      return false;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const style = window.getComputedStyle(current);
+      if (style.display === "none") {
+        return false;
+      }
+      if (current === el && (style.visibility === "hidden" || style.visibility === "collapse")) {
+        return false;
+      }
+    }
+    if (current === container) break;
+    current = current.parentElement;
+  }
+  return true;
+}
 function getFocusableElements(container) {
   const nodes = Array.from(
     container.querySelectorAll(FOCUSABLE_SELECTOR)
   );
   return nodes.filter((el) => {
-    if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") {
+    if (isElementEffectivelyDisabled(el)) {
       return false;
     }
-    return true;
+    return isElementVisibleAndActive(el, container);
   });
 }
 function useDialogFocus(open, containerRef, options = {}) {
@@ -2356,34 +674,42 @@ function useDialogFocus(open, containerRef, options = {}) {
   } = options;
   const previousFocusRef = useRef2(null);
   const wasOpenRef = useRef2(false);
+  const didInitialFocusRef = useRef2(false);
   useEffect2(() => {
-    if (open && !wasOpenRef.current) {
-      wasOpenRef.current = true;
-      if (typeof document !== "undefined") {
-        const active = document.activeElement;
-        previousFocusRef.current = active instanceof HTMLElement ? active : null;
+    if (open) {
+      if (!wasOpenRef.current) {
+        wasOpenRef.current = true;
+        if (typeof document !== "undefined") {
+          const active = document.activeElement;
+          previousFocusRef.current = active instanceof HTMLElement ? active : null;
+        }
       }
-      const timer = setTimeout(() => {
-        const container = containerRef.current;
-        if (!container) return;
-        const initialTarget = initialFocusRef?.current;
-        if (initialTarget && typeof initialTarget.focus === "function") {
-          initialTarget.focus();
-          return;
-        }
-        if (typeof document !== "undefined" && container.contains(document.activeElement)) {
-          return;
-        }
-        const focusables = getFocusableElements(container);
-        if (focusables.length > 0) {
-          focusables[0].focus();
-        } else {
-          container.focus();
-        }
-      }, 0);
-      return () => clearTimeout(timer);
+      if (!didInitialFocusRef.current) {
+        const timer = setTimeout(() => {
+          const container = containerRef.current;
+          if (!container) return;
+          didInitialFocusRef.current = true;
+          const initialTarget = initialFocusRef?.current;
+          if (initialTarget && typeof initialTarget.focus === "function" && !isElementEffectivelyDisabled(initialTarget) && isElementVisibleAndActive(initialTarget, container)) {
+            initialTarget.focus();
+            return;
+          }
+          if (typeof document !== "undefined" && container.contains(document.activeElement)) {
+            return;
+          }
+          const focusables = getFocusableElements(container);
+          if (focusables.length > 0) {
+            focusables[0].focus();
+          } else {
+            container.focus();
+          }
+        }, 0);
+        return () => clearTimeout(timer);
+      }
+      return;
     }
-    if (!open && wasOpenRef.current) {
+    didInitialFocusRef.current = false;
+    if (wasOpenRef.current) {
       wasOpenRef.current = false;
       const target = returnFocusRef?.current ?? previousFocusRef.current;
       previousFocusRef.current = null;
@@ -2532,7 +858,13 @@ function formatRelativeDate(iso) {
   if (Number.isNaN(date.getTime())) return "";
   const diffMs = Date.now() - date.getTime();
   const diffSec = Math.floor(diffMs / 1e3);
-  if (diffSec < 45) return "Just now";
+  if (diffSec < -60) {
+    return date.toLocaleDateString(void 0, {
+      month: "short",
+      day: "numeric"
+    });
+  }
+  if (diffSec < 60) return "Just now";
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin}m`;
   const diffHr = Math.floor(diffMin / 60);
@@ -2567,13 +899,20 @@ function formatUnreadReason(reason) {
 
 // src/react/GlinkClaimModal.tsx
 import { Fragment, jsx as jsx3, jsxs as jsxs2 } from "react/jsx-runtime";
-function GlinkClaimModal({
-  open,
+function GlinkClaimModal(props) {
+  const { open } = props;
+  const dialogRef = useRef3(null);
+  useDialogFocus(open, dialogRef, { trapFocus: true });
+  if (!open) return null;
+  return /* @__PURE__ */ jsx3(GlinkClaimModalContent, { ...props, dialogRef });
+}
+function GlinkClaimModalContent({
   onOpenChange,
   initialHandoff = null,
   theme: themeProp,
   className,
-  onCompleted
+  onCompleted,
+  dialogRef
 }) {
   const { store, theme: providerTheme, openExternalUrl } = useGlink();
   const {
@@ -2584,86 +923,56 @@ function GlinkClaimModal({
     confirmClaim
   } = useGlinkAccount();
   const resolvedTheme = themeProp ?? providerTheme;
-  const [loading, setLoading] = useState2(false);
+  const [handoffLoading, setHandoffLoading] = useState2(!initialHandoff);
+  const [previewLoading, setPreviewLoading] = useState2(false);
   const [submitting, setSubmitting] = useState2(false);
   const [connecting, setConnecting] = useState2(false);
   const [error, setError] = useState2(null);
-  const [handoff, setHandoff] = useState2(initialHandoff);
+  const [handoff, setHandoff] = useState2(
+    initialHandoff
+  );
   const [preview, setPreview] = useState2(null);
-  const [selectedIds, setSelectedIds] = useState2(/* @__PURE__ */ new Set());
+  const [previewKey, setPreviewKey] = useState2(null);
+  const [selectedIds, setSelectedIds] = useState2(
+    () => initialHandoff ? new Set(initialHandoff.requests.map((r) => r.id)) : /* @__PURE__ */ new Set()
+  );
   const [dismissedIds, setDismissedIds] = useState2(/* @__PURE__ */ new Set());
   const [result, setResult] = useState2(null);
-  const dialogRef = useRef3(null);
-  const glinkAccountRef = useRef3(glinkAccount);
+  const mountedRef = useRef3(true);
   const startClaimHandoffRef = useRef3(startClaimHandoff);
   const previewClaimRef = useRef3(previewClaim);
   const connectingRef = useRef3(false);
   const previewedKeyRef = useRef3(null);
-  glinkAccountRef.current = glinkAccount;
   startClaimHandoffRef.current = startClaimHandoff;
   previewClaimRef.current = previewClaim;
-  useDialogFocus(open, dialogRef, { trapFocus: true });
   useEffect3(() => {
-    if (!open) {
-      previewedKeyRef.current = null;
-      return;
-    }
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect3(() => {
     let cancelled = false;
     setError(null);
     setResult(null);
     setPreview(null);
+    setPreviewKey(null);
     previewedKeyRef.current = null;
-    async function load() {
-      setLoading(true);
-      try {
-        const activeHandoff = initialHandoff ?? await startClaimHandoffRef.current();
-        if (cancelled) return;
-        setHandoff(activeHandoff);
-        const ids = new Set(activeHandoff.requests.map((r) => r.id));
-        setSelectedIds(ids);
-        setDismissedIds(/* @__PURE__ */ new Set());
-        const account = glinkAccountRef.current;
-        if (account && activeHandoff.claimableCount > 0) {
-          const key = `${activeHandoff.handoffToken}:${account.id}`;
-          previewedKeyRef.current = key;
-          const prev = await previewClaimRef.current(activeHandoff.handoffToken);
-          if (cancelled) return;
-          setPreview(prev);
-          setSelectedIds(new Set(prev.requests.map((r) => r.id)));
-        }
-      } catch (err) {
-        if (cancelled) return;
-        if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
-          setError(err.message);
-        } else {
-          setError(
-            err instanceof Error ? err.message : "Failed to load claimable requests."
-          );
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [open, initialHandoff]);
-  useEffect3(() => {
-    if (!open || !glinkAccount || !handoff || handoff.claimableCount <= 0) {
+    if (initialHandoff) {
+      setHandoff(initialHandoff);
+      setSelectedIds(new Set(initialHandoff.requests.map((r) => r.id)));
+      setDismissedIds(/* @__PURE__ */ new Set());
+      setHandoffLoading(false);
       return;
     }
-    if (connectingRef.current) return;
-    const key = `${handoff.handoffToken}:${glinkAccount.id}`;
-    if (previewedKeyRef.current === key) return;
-    previewedKeyRef.current = key;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    void previewClaimRef.current(handoff.handoffToken).then((prev) => {
+    setHandoff(null);
+    setSelectedIds(/* @__PURE__ */ new Set());
+    setDismissedIds(/* @__PURE__ */ new Set());
+    setHandoffLoading(true);
+    void startClaimHandoffRef.current().then((activeHandoff) => {
       if (cancelled) return;
-      setPreview(prev);
-      setSelectedIds(new Set(prev.requests.map((r) => r.id)));
+      setHandoff(activeHandoff);
+      setSelectedIds(new Set(activeHandoff.requests.map((r) => r.id)));
       setDismissedIds(/* @__PURE__ */ new Set());
     }).catch((err) => {
       if (cancelled) return;
@@ -2675,21 +984,70 @@ function GlinkClaimModal({
         );
       }
     }).finally(() => {
-      if (!cancelled) setLoading(false);
+      if (!cancelled) setHandoffLoading(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [open, glinkAccount?.id, handoff]);
+  }, [initialHandoff]);
   useEffect3(() => {
-    if (!open) return;
+    if (!glinkAccount || !handoff || handoff.claimableCount <= 0) {
+      setPreviewLoading(false);
+      if (!glinkAccount) {
+        setPreview(null);
+        setPreviewKey(null);
+        previewedKeyRef.current = null;
+      }
+      return;
+    }
+    if (connectingRef.current) return;
+    const key = `${handoff.handoffToken}:${glinkAccount.id}`;
+    if (previewedKeyRef.current === key) {
+      setPreviewLoading(false);
+      return;
+    }
+    previewedKeyRef.current = key;
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreview(null);
+    setPreviewKey(null);
+    setError(null);
+    void previewClaimRef.current(handoff.handoffToken).then((prev) => {
+      if (cancelled) return;
+      setPreview(prev);
+      setPreviewKey(key);
+      setSelectedIds(new Set(prev.requests.map((r) => r.id)));
+      setDismissedIds(/* @__PURE__ */ new Set());
+    }).catch((err) => {
+      if (cancelled) return;
+      setPreview(null);
+      setPreviewKey(null);
+      if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
+        setError(err.message);
+      } else {
+        setError(
+          err instanceof Error ? err.message : "Failed to load claimable requests."
+        );
+      }
+    }).finally(() => {
+      if (!cancelled) setPreviewLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [glinkAccount?.id, handoff]);
+  useEffect3(() => {
     const onKeyDown = (e) => {
       if (e.key === "Escape") onOpenChange(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onOpenChange]);
-  if (!open) return null;
+  }, [onOpenChange]);
+  const expectedPreviewKey = glinkAccount && handoff && handoff.claimableCount > 0 ? `${handoff.handoffToken}:${glinkAccount.id}` : null;
+  const previewReady = Boolean(
+    expectedPreviewKey && preview && previewKey === expectedPreviewKey
+  );
+  const loading = handoffLoading || previewLoading;
   const requests = preview?.requests ?? handoff?.requests ?? [];
   const toggleClaim = (id) => {
     setSelectedIds((prev) => {
@@ -2731,19 +1089,31 @@ function GlinkClaimModal({
     setError(null);
     try {
       const res = await connect();
+      if (!mountedRef.current) return;
       if (!res.ok) {
         if (res.error) setError(res.error);
         return;
       }
-      if (handoff) {
+      if (handoff && handoff.claimableCount > 0) {
         const connectedAccountId = store.getSnapshot().status?.glinkAccount?.id ?? "connected";
-        previewedKeyRef.current = `${handoff.handoffToken}:${connectedAccountId}`;
-        const prev = await previewClaim(handoff.handoffToken);
-        setPreview(prev);
-        setSelectedIds(new Set(prev.requests.map((r) => r.id)));
-        setDismissedIds(/* @__PURE__ */ new Set());
+        const key = `${handoff.handoffToken}:${connectedAccountId}`;
+        previewedKeyRef.current = key;
+        setPreviewLoading(true);
+        try {
+          const prev = await previewClaim(handoff.handoffToken);
+          if (!mountedRef.current) return;
+          setPreview(prev);
+          setPreviewKey(key);
+          setSelectedIds(new Set(prev.requests.map((r) => r.id)));
+          setDismissedIds(/* @__PURE__ */ new Set());
+        } finally {
+          if (mountedRef.current) {
+            setPreviewLoading(false);
+          }
+        }
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
         setError(err.message);
       } else {
@@ -2753,32 +1123,54 @@ function GlinkClaimModal({
       }
     } finally {
       connectingRef.current = false;
-      setConnecting(false);
-    }
-  };
-  const handleConfirm = async () => {
-    if (!handoff) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      const claimList = Array.from(selectedIds);
-      const dismissList = Array.from(dismissedIds);
-      const confirmed = await confirmClaim(
-        handoff.handoffToken,
-        claimList,
-        dismissList
-      );
-      setResult(confirmed);
-      onCompleted?.(confirmed);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to confirm claim.");
-    } finally {
-      setSubmitting(false);
+      if (mountedRef.current) {
+        setConnecting(false);
+      }
     }
   };
   const claimCount = selectedIds.size;
   const dismissCount = dismissedIds.size;
-  const canConfirm = Boolean(glinkAccount && handoff && !error && (claimCount > 0 || dismissCount > 0));
+  const canConfirm = Boolean(
+    glinkAccount && handoff && previewReady && !loading && !connecting && !submitting && !error && (claimCount > 0 || dismissCount > 0)
+  );
+  const handleConfirm = async () => {
+    if (!canConfirm || !handoff) return;
+    setSubmitting(true);
+    setError(null);
+    let confirmed;
+    try {
+      const claimList = Array.from(selectedIds);
+      const dismissList = Array.from(dismissedIds);
+      confirmed = await confirmClaim(
+        handoff.handoffToken,
+        claimList,
+        dismissList
+      );
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(
+          err instanceof Error ? err.message : "Failed to confirm claim."
+        );
+      }
+      return;
+    } finally {
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
+    }
+    if (mountedRef.current) {
+      setResult(confirmed);
+    }
+    if (onCompleted) {
+      try {
+        onCompleted(confirmed);
+      } catch (cbErr) {
+        if (typeof console !== "undefined" && typeof console.error === "function") {
+          console.error("[glink] onCompleted callback threw:", cbErr);
+        }
+      }
+    }
+  };
   return /* @__PURE__ */ jsx3(
     "div",
     {
@@ -3122,6 +1514,10 @@ function GlinkAttachmentPicker({
   const inputRef = useRef4(null);
   const [dragging, setDragging] = useState4(false);
   const handleInputChange = (e) => {
+    if (disabled) {
+      e.target.value = "";
+      return;
+    }
     if (e.target.files && e.target.files.length > 0) {
       onAddFiles(e.target.files);
       e.target.value = "";
@@ -3210,15 +1606,22 @@ function GlinkAttachmentPicker({
             /* @__PURE__ */ jsx5("div", { className: "glink-upload-thumb", children: isImage && src ? /* @__PURE__ */ jsx5("img", { src, alt: item.fileName }) : isVideo ? /* @__PURE__ */ jsx5(VideoIcon, { size: 14 }) : /* @__PURE__ */ jsx5(PaperclipIcon, { size: 14 }) }),
             /* @__PURE__ */ jsxs4("div", { className: "glink-upload-info", children: [
               /* @__PURE__ */ jsx5("span", { className: "glink-upload-name", title: item.fileName, children: item.fileName }),
-              item.status === "uploading" && /* @__PURE__ */ jsx5("div", { className: "glink-progress-track", "aria-label": "Uploading", children: /* @__PURE__ */ jsx5(
+              (item.status === "uploading" || item.status === "queued") && /* @__PURE__ */ jsx5(
                 "div",
                 {
-                  className: "glink-progress-fill",
-                  style: {
-                    width: `${Math.max(12, Math.round(item.progress * 100))}%`
-                  }
+                  className: "glink-progress-track",
+                  "aria-label": item.status === "queued" ? "Queued" : "Uploading",
+                  children: /* @__PURE__ */ jsx5(
+                    "div",
+                    {
+                      className: "glink-progress-fill",
+                      style: {
+                        width: item.status === "queued" ? "8%" : `${Math.max(12, Math.round(item.progress * 100))}%`
+                      }
+                    }
+                  )
                 }
-              ) }),
+              ),
               item.status === "error" && item.error && /* @__PURE__ */ jsx5("span", { className: "glink-upload-error", children: item.error })
             ] }),
             /* @__PURE__ */ jsx5(
@@ -3226,8 +1629,10 @@ function GlinkAttachmentPicker({
               {
                 type: "button",
                 className: "glink-upload-remove",
+                disabled,
                 onClick: (e) => {
                   e.stopPropagation();
+                  if (disabled) return;
                   onRemove(item.localId);
                 },
                 "aria-label": `Remove ${item.fileName}`,
@@ -3246,6 +1651,7 @@ function GlinkAttachmentPicker({
 import { jsx as jsx6, jsxs as jsxs5 } from "react/jsx-runtime";
 var MAX_CONTENT_LENGTH = 5e4;
 var MAX_DIAGNOSTICS_LENGTH = 16e3;
+var DEFAULT_DIAGNOSTICS_TIMEOUT_MS = 5e3;
 var DIAGNOSTICS_SECTION_PREFIX = "\n\n---\nDiagnostics:\n```text\n";
 var DIAGNOSTICS_SECTION_SUFFIX = "\n```";
 var UNSAFE_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
@@ -3277,6 +1683,25 @@ function appendDiagnosticsToContent(content, rawDiagnostics, maxTotalLength) {
   }
   return `${content}${DIAGNOSTICS_SECTION_PREFIX}${clean}${DIAGNOSTICS_SECTION_SUFFIX}`;
 }
+async function collectDiagnosticsWithTimeout(provider, timeoutMs) {
+  if (timeoutMs <= 0) return null;
+  let timer = null;
+  try {
+    const work = Promise.resolve().then(() => provider()).catch(() => null);
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        timer = null;
+        resolve(null);
+      }, timeoutMs);
+    });
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+}
 var FALLBACK_CATEGORIES = [
   { id: "bug", name: "Bug" },
   { id: "feature", name: "Feature" },
@@ -3288,6 +1713,7 @@ function GlinkReportDialog({
   defaultCategory = "bug",
   collectMeta,
   diagnosticsProvider,
+  diagnosticsTimeoutMs = DEFAULT_DIAGNOSTICS_TIMEOUT_MS,
   defaultIncludeDiagnostics = false,
   onSubmitted,
   theme: themeProp,
@@ -3347,53 +1773,83 @@ function GlinkReportDialog({
   const dialogRef = useRef5(null);
   const titleInputRef = useRef5(null);
   const mountedRef = useRef5(true);
+  const wasOpenRef = useRef5(false);
+  const dialogGenRef = useRef5(0);
+  const prevCategoriesRef = useRef5(categories);
+  const categoriesRef = useRef5(categories);
+  const defaultCategoryRef = useRef5(defaultCategory);
+  const defaultIncludeDiagnosticsRef = useRef5(defaultIncludeDiagnostics);
+  const clearUploadsRef = useRef5(clearUploads);
+  const checkEmailProofExpiryRef = useRef5(checkEmailProofExpiry);
+  categoriesRef.current = categories;
+  defaultCategoryRef.current = defaultCategory;
+  defaultIncludeDiagnosticsRef.current = defaultIncludeDiagnostics;
+  clearUploadsRef.current = clearUploads;
+  checkEmailProofExpiryRef.current = checkEmailProofExpiry;
   useEffect5(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      dialogGenRef.current++;
     };
   }, []);
   const showDesktopAuth = desktopMode && needsDesktopAuth;
   const needsVerification = !showDesktopAuth && Boolean(status && !emailVerified && !glinkAccount);
   const authBlocked = showDesktopAuth || needsVerification;
+  const busy = submitting || collectingDiagnostics;
   useDialogFocus(open, dialogRef, {
     trapFocus: true,
     initialFocusRef: titleInputRef
   });
   useEffect5(() => {
     if (!open) {
-      clearUploads();
-      setChallengeId(null);
-      setOtpCode("");
-      setResendCooldown(0);
-      setVerifyError(null);
-      setError(null);
-      setIncludeDiagnostics(defaultIncludeDiagnostics);
-      setCollectingDiagnostics(false);
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        dialogGenRef.current++;
+        clearUploadsRef.current();
+        setChallengeId(null);
+        setOtpCode("");
+        setResendCooldown(0);
+        setVerifyError(null);
+        setError(null);
+        setIncludeDiagnostics(defaultIncludeDiagnosticsRef.current);
+        setCollectingDiagnostics(false);
+      }
       return;
     }
-    checkEmailProofExpiry();
-    setCategoryId(resolveCategoryId(categories, defaultCategory));
-    setIncludeDiagnostics(defaultIncludeDiagnostics);
-    setError(null);
-    setVerifyError(null);
-    if (desktopMode && !status && !statusLoading && !statusError) {
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      dialogGenRef.current++;
+      checkEmailProofExpiryRef.current();
+      setCategoryId(
+        resolveCategoryId(categoriesRef.current, defaultCategoryRef.current)
+      );
+      setIncludeDiagnostics(defaultIncludeDiagnosticsRef.current);
+      setError(null);
+      setVerifyError(null);
+    }
+  }, [open]);
+  useEffect5(() => {
+    const prevCats = prevCategoriesRef.current;
+    prevCategoriesRef.current = categories;
+    if (!open) return;
+    setCategoryId((currentId) => {
+      if (currentId && categories.some((c) => c.id === currentId)) {
+        return currentId;
+      }
+      const prevSelected = prevCats.find((c) => c.id === currentId);
+      return resolveCategoryId(
+        categories,
+        prevSelected?.name ?? defaultCategory
+      );
+    });
+  }, [open, categories, defaultCategory]);
+  useEffect5(() => {
+    if (open && desktopMode && !status && !statusLoading && !statusError) {
       void refreshStatus().catch(() => {
       });
     }
-  }, [
-    open,
-    defaultCategory,
-    defaultIncludeDiagnostics,
-    categories,
-    clearUploads,
-    checkEmailProofExpiry,
-    desktopMode,
-    status,
-    statusLoading,
-    statusError,
-    refreshStatus
-  ]);
+  }, [open, desktopMode, status, statusLoading, statusError, refreshStatus]);
   useEffect5(() => {
     if (resendCooldown <= 0) return;
     const timer = setInterval(() => {
@@ -3411,38 +1867,48 @@ function GlinkReportDialog({
   }, [open, onOpenChange]);
   if (!open) return null;
   const handleSendCode = async () => {
+    const gen = dialogGenRef.current;
     setSendingCode(true);
     setVerifyError(null);
     try {
       const res = await startVerify();
+      if (dialogGenRef.current !== gen || !mountedRef.current) return;
       setChallengeId(res.challengeId);
       setResendCooldown(res.resendAfterSeconds || 60);
     } catch (err) {
+      if (dialogGenRef.current !== gen || !mountedRef.current) return;
       setVerifyError(
         err instanceof Error ? err.message : "Failed to send verification code."
       );
     } finally {
-      setSendingCode(false);
+      if (dialogGenRef.current === gen && mountedRef.current) {
+        setSendingCode(false);
+      }
     }
   };
   const handleVerifyCode = async () => {
     if (!challengeId || otpCode.length !== 6) return;
+    const gen = dialogGenRef.current;
     setVerifyingCode(true);
     setVerifyError(null);
     try {
       await confirmVerify(challengeId, otpCode);
+      if (dialogGenRef.current !== gen || !mountedRef.current) return;
       setChallengeId(null);
       setOtpCode("");
     } catch (err) {
+      if (dialogGenRef.current !== gen || !mountedRef.current) return;
       setVerifyError(
         err instanceof Error ? err.message : "Invalid verification code."
       );
     } finally {
-      setVerifyingCode(false);
+      if (dialogGenRef.current === gen && mountedRef.current) {
+        setVerifyingCode(false);
+      }
     }
   };
   const handlePaste = (e) => {
-    if (authBlocked || submitting) return;
+    if (authBlocked || busy) return;
     const pastedFiles = [];
     if (e.clipboardData?.items) {
       for (const item of Array.from(e.clipboardData.items)) {
@@ -3462,7 +1928,7 @@ function GlinkReportDialog({
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (checkEmailProofExpiry()) return;
-    if (authBlocked || submitting || collectingDiagnostics || uploading) return;
+    if (authBlocked || busy || uploading) return;
     const trimmedTitle = title.trim();
     const trimmedContent = content.trim();
     if (!trimmedTitle) {
@@ -3474,53 +1940,84 @@ function GlinkReportDialog({
       return;
     }
     if (trimmedContent.length > MAX_CONTENT_LENGTH) {
-      setError(`Details must be ${MAX_CONTENT_LENGTH.toLocaleString()} characters or fewer.`);
+      setError(
+        `Details must be ${MAX_CONTENT_LENGTH.toLocaleString()} characters or fewer.`
+      );
       return;
     }
+    const submitGen = dialogGenRef.current;
+    const capturedCategoryId = usingRealCategories ? categoryId : void 0;
+    const capturedImageIds = readyImageIds.length > 0 ? [...readyImageIds] : void 0;
+    const capturedEmailProof = emailProof ?? void 0;
     setError(null);
-    try {
-      let finalContent = trimmedContent;
-      if (diagnosticsProvider && includeDiagnostics) {
-        setCollectingDiagnostics(true);
-        try {
-          const rawDiagnostics = await Promise.resolve().then(
-            () => diagnosticsProvider()
+    let finalContent = trimmedContent;
+    if (diagnosticsProvider && includeDiagnostics) {
+      setCollectingDiagnostics(true);
+      try {
+        const rawDiagnostics = await collectDiagnosticsWithTimeout(
+          diagnosticsProvider,
+          diagnosticsTimeoutMs
+        );
+        if (dialogGenRef.current !== submitGen || !mountedRef.current) {
+          return;
+        }
+        if (typeof rawDiagnostics === "string" && rawDiagnostics.trim()) {
+          finalContent = appendDiagnosticsToContent(
+            trimmedContent,
+            rawDiagnostics,
+            MAX_CONTENT_LENGTH
           );
-          if (typeof rawDiagnostics === "string" && rawDiagnostics.trim()) {
-            finalContent = appendDiagnosticsToContent(
-              trimmedContent,
-              rawDiagnostics,
-              MAX_CONTENT_LENGTH
-            );
-          }
-        } catch {
-        } finally {
-          if (mountedRef.current) {
-            setCollectingDiagnostics(false);
-          }
+        }
+      } finally {
+        if (dialogGenRef.current === submitGen && mountedRef.current) {
+          setCollectingDiagnostics(false);
         }
       }
+    }
+    if (dialogGenRef.current !== submitGen || !mountedRef.current) {
+      return;
+    }
+    let created;
+    try {
       const meta = collectMeta ? collectMeta() : void 0;
-      const created = await createRequest({
+      created = await createRequest({
         title: trimmedTitle,
         content: finalContent,
-        categoryId: usingRealCategories ? categoryId : void 0,
-        imageIds: readyImageIds.length > 0 ? readyImageIds : void 0,
+        categoryId: capturedCategoryId,
+        imageIds: capturedImageIds,
         meta,
-        emailProof: emailProof ?? void 0
+        emailProof: capturedEmailProof
       });
-      if (mountedRef.current) {
-        setTitle("");
-        setContent("");
-        clearUploads();
-      }
-      onSubmitted?.(created);
-      onOpenChange(false);
     } catch (err) {
-      if (mountedRef.current) {
+      if (dialogGenRef.current === submitGen && mountedRef.current) {
         setError(
           err instanceof Error ? err.message : "Failed to submit request."
         );
+      }
+      return;
+    }
+    const sameDialogOpening = dialogGenRef.current === submitGen && mountedRef.current;
+    if (sameDialogOpening) {
+      setTitle("");
+      setContent("");
+      clearUploads();
+    }
+    if (onSubmitted) {
+      try {
+        onSubmitted(created);
+      } catch (cbErr) {
+        if (typeof console !== "undefined" && typeof console.error === "function") {
+          console.error("[glink] onSubmitted callback threw:", cbErr);
+        }
+      }
+    }
+    if (sameDialogOpening) {
+      try {
+        onOpenChange(false);
+      } catch (cbErr) {
+        if (typeof console !== "undefined" && typeof console.error === "function") {
+          console.error("[glink] onOpenChange callback threw:", cbErr);
+        }
       }
     }
   };
@@ -3557,11 +2054,14 @@ function GlinkReportDialog({
                         type: "button",
                         role: "radio",
                         "aria-checked": active,
+                        disabled: busy,
                         className: cn(
                           "glink-segmented-btn",
                           active && "glink-segmented-btn-active"
                         ),
-                        onClick: () => setCategoryId(cat.id),
+                        onClick: () => {
+                          if (!busy) setCategoryId(cat.id);
+                        },
                         children: cat.name
                       },
                       cat.id
@@ -3647,7 +2147,7 @@ function GlinkReportDialog({
                       placeholder: "Summary",
                       value: title,
                       onChange: (e) => setTitle(e.target.value),
-                      disabled: submitting,
+                      disabled: busy,
                       required: true
                     }
                   )
@@ -3664,7 +2164,7 @@ function GlinkReportDialog({
                       value: content,
                       onChange: (e) => setContent(e.target.value),
                       onPaste: handlePaste,
-                      disabled: submitting,
+                      disabled: busy,
                       required: true
                     }
                   )
@@ -3675,7 +2175,7 @@ function GlinkReportDialog({
                     uploads,
                     onAddFiles: (files) => void uploadFiles(files),
                     onRemove: removeUpload,
-                    disabled: submitting || collectingDiagnostics || authBlocked
+                    disabled: busy || authBlocked
                   }
                 ),
                 diagnosticsProvider && /* @__PURE__ */ jsxs5("label", { className: "glink-diagnostics-toggle", children: [
@@ -3685,7 +2185,7 @@ function GlinkReportDialog({
                       type: "checkbox",
                       checked: includeDiagnostics,
                       onChange: (e) => setIncludeDiagnostics(e.target.checked),
-                      disabled: submitting || collectingDiagnostics || authBlocked
+                      disabled: busy || authBlocked
                     }
                   ),
                   /* @__PURE__ */ jsx6("span", { children: "Include diagnostics" })
@@ -3709,7 +2209,7 @@ function GlinkReportDialog({
                     {
                       type: "submit",
                       className: "glink-btn glink-btn-primary",
-                      disabled: authBlocked || submitting || collectingDiagnostics || uploading || !title.trim() || !content.trim(),
+                      disabled: authBlocked || busy || uploading || !title.trim() || !content.trim(),
                       children: collectingDiagnostics ? "Collecting diagnostics\u2026" : submitting ? "Submitting\u2026" : uploading ? "Uploading\u2026" : "Submit"
                     }
                   )
@@ -3725,7 +2225,9 @@ function GlinkReportDialog({
 
 // src/react/GlinkThreadView.tsx
 import {
+  useEffect as useEffect6,
   useMemo as useMemo3,
+  useRef as useRef6,
   useState as useState6
 } from "react";
 import { Fragment as Fragment2, jsx as jsx7, jsxs as jsxs6 } from "react/jsx-runtime";
@@ -3776,7 +2278,10 @@ function AttachmentGrid({
     )
   ) });
 }
-function GlinkThreadView({
+function GlinkThreadView(props) {
+  return /* @__PURE__ */ jsx7(GlinkThreadViewInner, { ...props }, props.requestId);
+}
+function GlinkThreadViewInner({
   requestId,
   onBack,
   className
@@ -3805,6 +2310,13 @@ function GlinkThreadView({
   const [replyText, setReplyText] = useState6("");
   const [actionError, setActionError] = useState6(null);
   const [togglingState, setTogglingState] = useState6(false);
+  const mountedRef = useRef6(true);
+  useEffect6(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const timeline = useMemo3(() => {
     if (!thread) return [];
     const items = [
@@ -3856,9 +2368,11 @@ function GlinkThreadView({
         text: trimmed,
         imageIds: readyImageIds.length > 0 ? readyImageIds : void 0
       });
+      if (!mountedRef.current) return;
       setReplyText("");
       clearUploads();
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : "Failed to send reply.");
     }
   };
@@ -3883,9 +2397,15 @@ function GlinkThreadView({
         await close();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to update request.");
+      if (mountedRef.current) {
+        setActionError(
+          err instanceof Error ? err.message : "Failed to update request."
+        );
+      }
     } finally {
-      setTogglingState(false);
+      if (mountedRef.current) {
+        setTogglingState(false);
+      }
     }
   };
   const handleToggleRead = async () => {
@@ -3898,7 +2418,11 @@ function GlinkThreadView({
         await markUnread();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to update read state.");
+      if (mountedRef.current) {
+        setActionError(
+          err instanceof Error ? err.message : "Failed to update read state."
+        );
+      }
     }
   };
   if (loading && !thread) {
@@ -4100,6 +2624,7 @@ function GlinkNotificationBell({
   popoverClassName
 }) {
   const {
+    store,
     theme: providerTheme,
     autoFetch,
     desktopMode,
@@ -4115,6 +2640,9 @@ function GlinkNotificationBell({
   const {
     changelogs,
     loaded: changelogsLoaded,
+    channel,
+    app,
+    visibilityMode,
     loading: changelogsLoading,
     error: changelogsError,
     refresh: refreshChangelogs,
@@ -4144,10 +2672,13 @@ function GlinkNotificationBell({
   const resolvedTheme = themeProp ?? providerTheme;
   const [uncontrolledOpen, setUncontrolledOpen] = useState7(defaultOpen);
   const isOpen = controlledOpen ?? uncontrolledOpen;
-  const setOpen = (next) => {
-    if (controlledOpen === void 0) setUncontrolledOpen(next);
-    onOpenChange?.(next);
-  };
+  const setOpen = useCallback2(
+    (next) => {
+      if (controlledOpen === void 0) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    },
+    [controlledOpen, onOpenChange]
+  );
   const [uncontrolledTab, setUncontrolledTab] = useState7(defaultTab);
   const tab = controlledTab ?? uncontrolledTab;
   const setTab = (next) => {
@@ -4163,10 +2694,11 @@ function GlinkNotificationBell({
   const [disconnecting, setDisconnecting] = useState7(false);
   const [signingOutDesktop, setSigningOutDesktop] = useState7(false);
   const [accountError, setAccountError] = useState7(null);
-  const rootRef = useRef6(null);
-  const triggerRef = useRef6(null);
-  const popoverRef = useRef6(null);
-  const seenSentOnOpenRef = useRef6(false);
+  const rootRef = useRef7(null);
+  const triggerRef = useRef7(null);
+  const popoverRef = useRef7(null);
+  const seenSentOnOpenRef = useRef7(false);
+  const statusAttemptedOnOpenRef = useRef7(false);
   const isDisabled = Boolean(status && !status.enabled);
   const showDesktopAuth = desktopMode && needsDesktopAuth;
   const showReportButton = !showDesktopAuth && (!status || status.canReport);
@@ -4175,7 +2707,7 @@ function GlinkNotificationBell({
     returnFocusRef: triggerRef,
     paused: internalReportOpen || claimOpen
   });
-  useEffect6(() => {
+  useEffect7(() => {
     if (!isOpen || isDisabled) return;
     const handlePointerDown = (e) => {
       if (internalReportOpen || claimOpen) return;
@@ -4195,45 +2727,33 @@ function GlinkNotificationBell({
       document.removeEventListener("mousedown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, internalReportOpen, claimOpen]);
-  useEffect6(() => {
+  }, [isOpen, isDisabled, internalReportOpen, claimOpen, setOpen]);
+  useEffect7(() => {
     if (!isOpen) {
       seenSentOnOpenRef.current = false;
+      statusAttemptedOnOpenRef.current = false;
       setSelectedRequestId(null);
       setAccountError(null);
     }
   }, [isOpen]);
-  useEffect6(() => {
+  useEffect7(() => {
+    seenSentOnOpenRef.current = false;
+    statusAttemptedOnOpenRef.current = false;
+  }, [store, channel, app, visibilityMode]);
+  useEffect7(() => {
     if (!isOpen || isDisabled) return;
     if (!status) {
-      if (!autoFetch && !statusLoading && !statusError) {
+      if (!statusLoading && !statusAttemptedOnOpenRef.current && (!autoFetch || statusError)) {
+        statusAttemptedOnOpenRef.current = true;
         void refreshStatus().catch(() => {
         });
       }
       return;
     }
-    if (tab === "changelogs") {
-      if (!changelogsLoaded) {
-        void refreshChangelogs().then((items) => {
-          if (!seenSentOnOpenRef.current) {
-            seenSentOnOpenRef.current = true;
-            const unseenIds = items.filter((c) => !c.seen).map((c) => c.id);
-            if (unseenIds.length > 0) {
-              void markChangelogsSeen(unseenIds).catch(() => {
-              });
-            }
-          }
-        }).catch(() => {
-        });
-      } else if (!seenSentOnOpenRef.current) {
-        seenSentOnOpenRef.current = true;
-        const unseenIds = changelogs.filter((c) => !c.seen).map((c) => c.id);
-        if (unseenIds.length > 0) {
-          void markChangelogsSeen(unseenIds).catch(() => {
-          });
-        }
-      }
-    } else if (tab === "requests" && !requestsLoaded) {
+    if (tab === "changelogs" && !changelogsLoaded && !changelogsLoading && !changelogsError) {
+      void refreshChangelogs().catch(() => {
+      });
+    } else if (tab === "requests" && !requestsLoaded && !requestsLoading && !requestsError) {
       void refreshRequests().catch(() => {
       });
     }
@@ -4247,11 +2767,33 @@ function GlinkNotificationBell({
     refreshStatus,
     tab,
     changelogsLoaded,
+    changelogsLoading,
+    changelogsError,
     requestsLoaded,
-    changelogs,
+    requestsLoading,
+    requestsError,
     refreshChangelogs,
-    markChangelogsSeen,
     refreshRequests
+  ]);
+  useEffect7(() => {
+    if (!isOpen || isDisabled || showDesktopAuth || !status || tab !== "changelogs" || !changelogsLoaded || seenSentOnOpenRef.current) {
+      return;
+    }
+    seenSentOnOpenRef.current = true;
+    const unseenIds = changelogs.filter((c) => !c.seen).map((c) => c.id);
+    if (unseenIds.length > 0) {
+      void markChangelogsSeen(unseenIds).catch(() => {
+      });
+    }
+  }, [
+    isOpen,
+    isDisabled,
+    showDesktopAuth,
+    status,
+    tab,
+    changelogsLoaded,
+    changelogs,
+    markChangelogsSeen
   ]);
   const handleOpenReport = () => {
     if (onOpenReport) {
@@ -4402,7 +2944,19 @@ function GlinkNotificationBell({
                     seenSentOnOpenRef.current = false;
                   }
                 }
-              ) }) : tab === "changelogs" ? /* @__PURE__ */ jsxs7("div", { className: "glink-changelog-pane", children: [
+              ) }) : !status && statusError ? /* @__PURE__ */ jsxs7("div", { className: "glink-empty", children: [
+                /* @__PURE__ */ jsx8("div", { className: "glink-alert glink-alert-error", role: "alert", children: statusError.message }),
+                /* @__PURE__ */ jsx8(
+                  "button",
+                  {
+                    type: "button",
+                    className: "glink-btn glink-btn-secondary glink-btn-xs",
+                    onClick: () => void refreshStatus().catch(() => {
+                    }),
+                    children: "Retry"
+                  }
+                )
+              ] }) : !status ? /* @__PURE__ */ jsx8("div", { className: "glink-empty", children: "Loading\u2026" }) : tab === "changelogs" ? /* @__PURE__ */ jsxs7("div", { className: "glink-changelog-pane", children: [
                 unreadChangelogs > 0 && /* @__PURE__ */ jsxs7("div", { className: "glink-pane-bar", children: [
                   /* @__PURE__ */ jsxs7("span", { className: "glink-pane-count", children: [
                     unreadChangelogs,
@@ -4734,10 +3288,10 @@ function GlinkNotificationBell({
 
 // src/react/GlinkEmbed.tsx
 import {
-  useCallback as useCallback2,
-  useEffect as useEffect7,
+  useCallback as useCallback3,
+  useEffect as useEffect8,
   useMemo as useMemo4,
-  useRef as useRef7,
+  useRef as useRef8,
   useState as useState8,
   useSyncExternalStore as useSyncExternalStore2
 } from "react";
@@ -4776,10 +3330,10 @@ function GlinkEmbed({
 }) {
   const safeMinHeight = Number.isFinite(minHeight) && minHeight > 0 ? Math.round(minHeight) : 360;
   const safeMaxHeight = Number.isFinite(maxHeight) && maxHeight >= safeMinHeight ? Math.round(maxHeight) : safeMinHeight;
-  const iframeRef = useRef7(null);
-  const onResizeRef = useRef7(onResize);
-  const onLoadRef = useRef7(onLoad);
-  const onErrorRef = useRef7(onError);
+  const iframeRef = useRef8(null);
+  const onResizeRef = useRef8(onResize);
+  const onLoadRef = useRef8(onLoad);
+  const onErrorRef = useRef8(onError);
   onResizeRef.current = onResize;
   onLoadRef.current = onLoad;
   onErrorRef.current = onError;
@@ -4790,7 +3344,7 @@ function GlinkEmbed({
   const [error, setError] = useState8(null);
   const glinkCtx = useOptionalGlinkContext();
   const store = glinkCtx?.store ?? null;
-  const subscribeStore = useCallback2(
+  const subscribeStore = useCallback3(
     (cb) => store ? store.subscribe(cb) : NOOP_SUBSCRIBE(),
     [store]
   );
@@ -4810,7 +3364,14 @@ function GlinkEmbed({
   );
   const directResult = useMemo4(() => {
     if (authenticated) return { url: null, error: null };
-    if (!username || !projectSlug) return { url: null, error: null };
+    if (!username?.trim() || !projectSlug?.trim()) {
+      return {
+        url: null,
+        error: new Error(
+          "<GlinkEmbed /> requires both `username` and `projectSlug` when `authenticated` is false."
+        )
+      };
+    }
     try {
       const url = buildGlinkEmbedUrl({
         baseUrl,
@@ -4854,7 +3415,7 @@ function GlinkEmbed({
     effectiveMode,
     effectiveSwitcher
   ]);
-  useEffect7(() => {
+  useEffect8(() => {
     if (!authenticated) {
       if (directResult.error) {
         setResolvedUrl(null);
@@ -4949,10 +3510,10 @@ function GlinkEmbed({
     effectiveMode,
     effectiveSwitcher
   ]);
-  useEffect7(() => {
+  useEffect8(() => {
     setIframeLoaded(false);
   }, [resolvedUrl]);
-  useEffect7(() => {
+  useEffect8(() => {
     setHeight(
       (prev) => Math.min(safeMaxHeight, Math.max(safeMinHeight, prev))
     );
@@ -4961,7 +3522,7 @@ function GlinkEmbed({
     () => resolvedUrl ? extractOrigin(resolvedUrl) : allowedOrigin,
     [resolvedUrl, allowedOrigin]
   );
-  useEffect7(() => {
+  useEffect8(() => {
     if (!autoResize || !expectedOrigin) return;
     const handleMessage = (event) => {
       if (event.origin !== expectedOrigin) return;
@@ -5078,27 +3639,6 @@ function createGlinkSpotlightCommands(options) {
 }
 
 export {
-  GlinkApiError,
-  validateGlinkScopeToken,
-  validateGlinkVisibilityMode,
-  isAllowedRemoteUrl,
-  isSafeMediaOrLinkUrl,
-  buildGlinkEmbedUrl,
-  buildEmbedUrl,
-  extractOrigin,
-  GLINK_ALLOWED_IMAGE_TYPES,
-  GLINK_ALLOWED_VIDEO_TYPES,
-  GLINK_ALLOWED_UPLOAD_TYPES,
-  GLINK_MAX_IMAGE_BYTES,
-  GLINK_MAX_VIDEO_BYTES,
-  isGlinkImageMime,
-  isGlinkVideoMime,
-  validateGlinkUploadFile,
-  assertNoRedirect,
-  parseGlinkErrorResponse,
-  createGlinkClient,
-  GlinkStore,
-  createGlinkStore,
   GlinkProvider,
   useGlink,
   useGlinkStatus,
@@ -5116,4 +3656,4 @@ export {
   GlinkEmbed,
   createGlinkSpotlightCommands
 };
-//# sourceMappingURL=chunk-ISREWALU.js.map
+//# sourceMappingURL=chunk-VB6NL4XR.js.map

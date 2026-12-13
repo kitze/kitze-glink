@@ -14,7 +14,14 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   const diffMs = Date.now() - date.getTime();
   const diffSec = Math.floor(diffMs / 1000);
 
-  if (diffSec < 45) return "Just now";
+  // Small future clock-skew tolerance (<= 60s); format further-future dates explicitly
+  if (diffSec < -60) {
+    return date.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+  }
+  if (diffSec < 60) return "Just now";
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin}m`;
   const diffHr = Math.floor(diffMin / 60);

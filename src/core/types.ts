@@ -305,6 +305,8 @@ export interface GlinkOAuthPopupResult {
   ok: boolean;
   error?: string;
   closed?: boolean;
+  aborted?: boolean;
+  timedOut?: boolean;
   account?: GlinkAccountProfile;
 }
 

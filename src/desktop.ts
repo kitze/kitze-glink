@@ -4,6 +4,7 @@ import {
   parseGlinkErrorResponse,
   type GlinkClient,
 } from "./core/client.js";
+import { isDesktopClient } from "./core/desktop-guard.js";
 import { isAllowedRemoteUrl } from "./core/embed.js";
 import {
   GlinkApiError,
@@ -88,6 +89,7 @@ export interface GlinkDesktopClient extends GlinkClient {
   signOutDesktop(): Promise<GlinkOkResponse>;
   startDesktopOAuth(
     deepLinkScheme?: string,
+    signal?: AbortSignal,
   ): Promise<GlinkDesktopOAuthStartResponse>;
   pollDesktopOAuth(
     pollToken: string,
@@ -99,16 +101,7 @@ export interface GlinkDesktopClient extends GlinkClient {
   hasDesktopSession(): Promise<boolean>;
 }
 
-export function isDesktopClient(client: unknown): client is GlinkDesktopClient {
-  if (!client || typeof client !== "object") return false;
-  const candidate = client as Partial<GlinkDesktopClient>;
-  return (
-    candidate.isDesktop === true ||
-    (typeof candidate.startDesktopAuth === "function" &&
-      typeof candidate.confirmDesktopAuth === "function" &&
-      typeof candidate.connectAccountDesktop === "function")
-  );
-}
+export { isDesktopClient };
 
 /**
  * In-memory token storage for tests and ephemeral desktop sessions.
@@ -223,13 +216,43 @@ function hasAuthorizationHeader(headers: Record<string, string>): boolean {
   );
 }
 
+function createAbortError(): Error {
+  const err = new Error("The operation was aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
 function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   return (err as { name?: unknown }).name === "AbortError";
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return Promise.resolve(false);
+  if (ms <= 0) return Promise.resolve(true);
   return new Promise<boolean>((resolve) => {
     const onAbort = () => {
       clearTimeout(timer);
@@ -305,6 +328,7 @@ export function createDesktopGlinkClient(
       signal?: AbortSignal;
       headers?: Record<string, string>;
       includeAuth?: boolean;
+      allowEmptyResponse?: boolean;
     } = {},
   ): Promise<T> {
     const fetchFn = resolveFetch();
@@ -341,7 +365,14 @@ export function createDesktopGlinkClient(
     }
 
     if (res.status === 204) {
-      return undefined as T;
+      if (init.allowEmptyResponse) {
+        return undefined as T;
+      }
+      throw new GlinkApiError(
+        "Unexpected empty response (204 No Content).",
+        204,
+        "EMPTY_RESPONSE",
+      );
     }
 
     return (await res.json()) as T;
@@ -407,11 +438,15 @@ export function createDesktopGlinkClient(
       }
 
       try {
-        const res = await desktopRequestJson<GlinkOkResponse>("/desktop/auth", {
-          method: "DELETE",
-          headers: explicitHeaders,
-          includeAuth,
-        });
+        const res = await desktopRequestJson<GlinkOkResponse | undefined>(
+          "/desktop/auth",
+          {
+            method: "DELETE",
+            headers: explicitHeaders,
+            includeAuth,
+            allowEmptyResponse: true,
+          },
+        );
         await tokenStorage?.clear();
         return res ?? { ok: true };
       } catch (err) {
@@ -423,13 +458,14 @@ export function createDesktopGlinkClient(
       }
     },
 
-    startDesktopOAuth(deepLinkScheme?: string) {
+    startDesktopOAuth(deepLinkScheme?: string, signal?: AbortSignal) {
       const scheme = deepLinkScheme ?? options.deepLinkScheme;
       return desktopRequestJson<GlinkDesktopOAuthStartResponse>(
         "/desktop/oauth/start",
         {
           method: "POST",
           body: scheme ? { deepLinkScheme: scheme } : {},
+          signal,
         },
       );
     },
@@ -448,8 +484,8 @@ export function createDesktopGlinkClient(
     },
 
     async connectAccountDesktop(opts: GlinkDesktopConnectOptions = {}) {
-      const signal = opts.signal;
-      if (signal?.aborted) {
+      const callerSignal = opts.signal;
+      if (callerSignal?.aborted) {
         return {
           ok: false,
           aborted: true,
@@ -459,103 +495,166 @@ export function createDesktopGlinkClient(
 
       const pollIntervalMs = Math.max(10, opts.pollIntervalMs ?? 1_500);
       const timeoutMs = opts.timeoutMs ?? 5 * 60_000;
-
-      const started = await desktopClient.startDesktopOAuth(
-        opts.deepLinkScheme ?? options.deepLinkScheme,
-      );
-
-      if (!isAllowedRemoteUrl(started.authorizeUrl)) {
-        throw new GlinkApiError(
-          `Invalid OAuth authorizeUrl "${started.authorizeUrl}". Only https:// (or localhost http://) URLs are allowed.`,
-          0,
-          "INVALID_AUTHORIZE_URL",
-        );
-      }
-
-      if (signal?.aborted) {
+      if (timeoutMs <= 0) {
         return {
           ok: false,
-          aborted: true,
-          error: "OAuth connect cancelled.",
+          timedOut: true,
+          error: "OAuth connect timed out.",
         };
       }
 
-      await options.openExternalUrl(started.authorizeUrl);
+      let deadline = Date.now() + timeoutMs;
+      let timedOut = false;
+      const combinedController = new AbortController();
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const now = Date.now();
-      const parsedExpiresAt = started.expiresAt
-        ? Date.parse(started.expiresAt)
-        : Number.NaN;
-      const effectiveTimeoutMs = Number.isFinite(parsedExpiresAt)
-        ? Math.min(timeoutMs, parsedExpiresAt - now)
-        : timeoutMs;
-      const deadline = now + effectiveTimeoutMs;
-
-      while (true) {
-        if (signal?.aborted) {
-          return {
-            ok: false,
-            aborted: true,
-            error: "OAuth connect cancelled.",
-          };
+      const scheduleTimeout = (ms: number) => {
+        if (timeoutTimer !== null) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
         }
-
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) {
-          return {
-            ok: false,
-            timedOut: true,
-            error: "OAuth connect timed out.",
-          };
+        if (ms <= 0) {
+          timedOut = true;
+          combinedController.abort();
+          return;
         }
+        timeoutTimer = setTimeout(() => {
+          timeoutTimer = null;
+          timedOut = true;
+          combinedController.abort();
+        }, ms);
+      };
 
-        const continued = await abortableSleep(
-          Math.min(pollIntervalMs, remaining),
-          signal,
-        );
-        if (!continued || signal?.aborted) {
-          return {
-            ok: false,
-            aborted: true,
-            error: "OAuth connect cancelled.",
-          };
-        }
+      const onCallerAbort = () => {
+        combinedController.abort();
+      };
 
-        let pollRes: GlinkDesktopOAuthPollResponse;
+      callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+      scheduleTimeout(timeoutMs);
+
+      const cancelledResult = (): GlinkDesktopConnectResult => ({
+        ok: false,
+        aborted: true,
+        error: "OAuth connect cancelled.",
+      });
+      const timedOutResult = (): GlinkDesktopConnectResult => ({
+        ok: false,
+        timedOut: true,
+        error: "OAuth connect timed out.",
+      });
+
+      try {
+        let started: GlinkDesktopOAuthStartResponse;
         try {
-          pollRes = await desktopClient.pollDesktopOAuth(
-            started.pollToken,
-            signal,
+          started = await raceWithAbort(
+            desktopClient.startDesktopOAuth(
+              opts.deepLinkScheme ?? options.deepLinkScheme,
+              combinedController.signal,
+            ),
+            combinedController.signal,
           );
         } catch (err) {
-          if (signal?.aborted || isAbortError(err)) {
+          if (callerSignal?.aborted) return cancelledResult();
+          if (timedOut || Date.now() >= deadline) return timedOutResult();
+          if (isAbortError(err)) return cancelledResult();
+          throw err;
+        }
+
+        if (!isAllowedRemoteUrl(started.authorizeUrl)) {
+          throw new GlinkApiError(
+            `Invalid OAuth authorizeUrl "${started.authorizeUrl}". Only https:// (or localhost http://) URLs are allowed.`,
+            0,
+            "INVALID_AUTHORIZE_URL",
+          );
+        }
+
+        if (callerSignal?.aborted) return cancelledResult();
+        if (timedOut || Date.now() >= deadline) return timedOutResult();
+
+        const parsedExpiresAt = started.expiresAt
+          ? Date.parse(started.expiresAt)
+          : Number.NaN;
+        if (Number.isFinite(parsedExpiresAt) && parsedExpiresAt < deadline) {
+          deadline = parsedExpiresAt;
+          scheduleTimeout(deadline - Date.now());
+          if (timedOut || Date.now() >= deadline) {
+            return timedOutResult();
+          }
+        }
+
+        try {
+          await raceWithAbort(
+            Promise.resolve().then(() =>
+              options.openExternalUrl(started.authorizeUrl),
+            ),
+            combinedController.signal,
+          );
+        } catch (err) {
+          if (callerSignal?.aborted) return cancelledResult();
+          if (timedOut || Date.now() >= deadline) return timedOutResult();
+          if (isAbortError(err)) return cancelledResult();
+          throw err;
+        }
+
+        while (true) {
+          if (callerSignal?.aborted) return cancelledResult();
+
+          const remaining = deadline - Date.now();
+          if (timedOut || remaining <= 0) return timedOutResult();
+
+          const continued = await abortableSleep(
+            Math.min(pollIntervalMs, remaining),
+            combinedController.signal,
+          );
+          if (callerSignal?.aborted) return cancelledResult();
+          if (!continued || timedOut || Date.now() >= deadline) {
+            return timedOutResult();
+          }
+
+          let pollRes: GlinkDesktopOAuthPollResponse;
+          try {
+            pollRes = await raceWithAbort(
+              desktopClient.pollDesktopOAuth(
+                started.pollToken,
+                combinedController.signal,
+              ),
+              combinedController.signal,
+            );
+          } catch (err) {
+            if (callerSignal?.aborted) return cancelledResult();
+            if (timedOut || Date.now() >= deadline) return timedOutResult();
+            if (isAbortError(err)) return cancelledResult();
+            const message =
+              err instanceof Error ? err.message : "OAuth polling failed.";
             return {
               ok: false,
-              aborted: true,
-              error: "OAuth connect cancelled.",
+              error: message,
             };
           }
-          const message =
-            err instanceof Error ? err.message : "OAuth polling failed.";
-          return {
-            ok: false,
-            error: message,
-          };
-        }
 
-        if (pollRes.status === "completed") {
-          return {
-            ok: true,
-            account: pollRes.account,
-          };
-        }
+          if (callerSignal?.aborted) return cancelledResult();
+          if (timedOut || Date.now() >= deadline) return timedOutResult();
 
-        if (pollRes.status === "failed") {
-          return {
-            ok: false,
-            error: pollRes.error || "OAuth connect failed.",
-          };
+          if (pollRes.status === "completed") {
+            return {
+              ok: true,
+              account: pollRes.account,
+            };
+          }
+
+          if (pollRes.status === "failed") {
+            return {
+              ok: false,
+              error: pollRes.error || "OAuth connect failed.",
+            };
+          }
         }
+      } finally {
+        if (timeoutTimer !== null) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        callerSignal?.removeEventListener("abort", onCallerAbort);
       }
     },
 

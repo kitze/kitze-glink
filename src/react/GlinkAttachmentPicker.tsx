@@ -31,6 +31,10 @@ export function GlinkAttachmentPicker({
   const [dragging, setDragging] = useState(false);
 
   const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (disabled) {
+      e.target.value = "";
+      return;
+    }
     if (e.target.files && e.target.files.length > 0) {
       onAddFiles(e.target.files);
       e.target.value = "";
@@ -135,12 +139,18 @@ export function GlinkAttachmentPicker({
                   <span className="glink-upload-name" title={item.fileName}>
                     {item.fileName}
                   </span>
-                  {item.status === "uploading" && (
-                    <div className="glink-progress-track" aria-label="Uploading">
+                  {(item.status === "uploading" || item.status === "queued") && (
+                    <div
+                      className="glink-progress-track"
+                      aria-label={item.status === "queued" ? "Queued" : "Uploading"}
+                    >
                       <div
                         className="glink-progress-fill"
                         style={{
-                          width: `${Math.max(12, Math.round(item.progress * 100))}%`,
+                          width:
+                            item.status === "queued"
+                              ? "8%"
+                              : `${Math.max(12, Math.round(item.progress * 100))}%`,
                         }}
                       />
                     </div>
@@ -153,8 +163,10 @@ export function GlinkAttachmentPicker({
                 <button
                   type="button"
                   className="glink-upload-remove"
+                  disabled={disabled}
                   onClick={(e) => {
                     e.stopPropagation();
+                    if (disabled) return;
                     onRemove(item.localId);
                   }}
                   aria-label={`Remove ${item.fileName}`}

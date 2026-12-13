@@ -9,15 +9,65 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
+function isElementEffectivelyDisabled(el: HTMLElement): boolean {
+  if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") {
+    return true;
+  }
+  try {
+    if (el.matches(":disabled")) {
+      return true;
+    }
+  } catch {
+    // Ignore unsupported pseudo-selector
+  }
+  return false;
+}
+
+function isElementVisibleAndActive(
+  el: HTMLElement,
+  container: HTMLElement,
+): boolean {
+  if (el.closest("[inert], [hidden]")) {
+    return false;
+  }
+
+  let current: HTMLElement | null = el;
+  while (current) {
+    if (
+      current.hasAttribute("hidden") ||
+      current.hasAttribute("inert") ||
+      (current as { inert?: boolean }).inert === true
+    ) {
+      return false;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const style = window.getComputedStyle(current);
+      if (style.display === "none") {
+        return false;
+      }
+      if (
+        current === el &&
+        (style.visibility === "hidden" || style.visibility === "collapse")
+      ) {
+        return false;
+      }
+    }
+    if (current === container) break;
+    current = current.parentElement;
+  }
+
+  return true;
+}
+
 export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(
     container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
   );
   return nodes.filter((el) => {
-    if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") {
+    if (isElementEffectivelyDisabled(el)) {
       return false;
     }
-    return true;
+    return isElementVisibleAndActive(el, container);
   });
 }
 
@@ -51,43 +101,56 @@ export function useDialogFocus(
 
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const didInitialFocusRef = useRef(false);
 
-  // Capture previously focused element when opening; restore focus when closing
+  // Capture previously focused element when opening; schedule initial focus safely across StrictMode replays; restore focus when closing
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
-      wasOpenRef.current = true;
-      if (typeof document !== "undefined") {
-        const active = document.activeElement;
-        previousFocusRef.current =
-          active instanceof HTMLElement ? active : null;
+    if (open) {
+      if (!wasOpenRef.current) {
+        wasOpenRef.current = true;
+        if (typeof document !== "undefined") {
+          const active = document.activeElement;
+          previousFocusRef.current =
+            active instanceof HTMLElement ? active : null;
+        }
       }
 
-      const timer = setTimeout(() => {
-        const container = containerRef.current;
-        if (!container) return;
-        const initialTarget = initialFocusRef?.current;
-        if (initialTarget && typeof initialTarget.focus === "function") {
-          initialTarget.focus();
-          return;
-        }
-        if (
-          typeof document !== "undefined" &&
-          container.contains(document.activeElement)
-        ) {
-          return;
-        }
-        const focusables = getFocusableElements(container);
-        if (focusables.length > 0) {
-          focusables[0]!.focus();
-        } else {
-          container.focus();
-        }
-      }, 0);
+      if (!didInitialFocusRef.current) {
+        const timer = setTimeout(() => {
+          const container = containerRef.current;
+          if (!container) return;
+          didInitialFocusRef.current = true;
+          const initialTarget = initialFocusRef?.current;
+          if (
+            initialTarget &&
+            typeof initialTarget.focus === "function" &&
+            !isElementEffectivelyDisabled(initialTarget) &&
+            isElementVisibleAndActive(initialTarget, container)
+          ) {
+            initialTarget.focus();
+            return;
+          }
+          if (
+            typeof document !== "undefined" &&
+            container.contains(document.activeElement)
+          ) {
+            return;
+          }
+          const focusables = getFocusableElements(container);
+          if (focusables.length > 0) {
+            focusables[0]!.focus();
+          } else {
+            container.focus();
+          }
+        }, 0);
 
-      return () => clearTimeout(timer);
+        return () => clearTimeout(timer);
+      }
+      return;
     }
 
-    if (!open && wasOpenRef.current) {
+    didInitialFocusRef.current = false;
+    if (wasOpenRef.current) {
       wasOpenRef.current = false;
       const target = returnFocusRef?.current ?? previousFocusRef.current;
       previousFocusRef.current = null;

@@ -1,5 +1,6 @@
 import type { GlinkDesktopClient } from "../desktop.js";
 import { createGlinkClient, type GlinkClient, type GlinkClientOptions } from "./client.js";
+import { isDesktopClient } from "./desktop-guard.js";
 import {
   validateGlinkScopeToken,
   validateGlinkVisibilityMode,
@@ -90,6 +91,8 @@ export interface GlinkStoreOptions extends GlinkClientOptions {
   app?: string;
   /** Optional release channel visibility mode (`cumulative` | `exact`). */
   visibilityMode?: GlinkVisibilityMode;
+  /** Optional error reporter for exceptions thrown by store subscribers. */
+  onListenerError?: (error: unknown) => void;
 }
 
 export interface GlinkConnectPopupOptions {
@@ -101,15 +104,34 @@ export interface GlinkConnectPopupOptions {
   deepLinkScheme?: string;
 }
 
-function isDesktopCapableClient(client: unknown): client is GlinkDesktopClient {
-  if (!client || typeof client !== "object") return false;
-  const candidate = client as Partial<GlinkDesktopClient>;
-  return (
-    candidate.isDesktop === true ||
-    (typeof candidate.startDesktopAuth === "function" &&
-      typeof candidate.confirmDesktopAuth === "function" &&
-      typeof candidate.connectAccountDesktop === "function")
-  );
+interface ConfirmedChangelogState {
+  seen: boolean;
+  seenAt: string | null;
+  read: boolean;
+  readAt: string | null;
+}
+
+interface PendingChangelogOp {
+  opId: number;
+  kind: "seen" | "read" | "unread";
+  ids: Set<string> | null;
+  now: string;
+}
+
+interface ConfirmedRequestReadState {
+  seen: boolean;
+  seenAt: string | null;
+  read: boolean;
+  readAt: string | null;
+  unread: boolean;
+  unreadReason: GlinkRequestListItem["unreadReason"];
+}
+
+interface PendingRequestOp {
+  opId: number;
+  id: string;
+  kind: "read" | "unread";
+  now: string;
 }
 
 function toApiError(err: unknown): GlinkApiError {
@@ -118,6 +140,29 @@ function toApiError(err: unknown): GlinkApiError {
     return new GlinkApiError(err.message, 0, "CLIENT_ERROR");
   }
   return new GlinkApiError(String(err), 0, "CLIENT_ERROR");
+}
+
+function pickNewerIso(
+  current: string | null | undefined,
+  incoming: string,
+): string {
+  if (!current) return incoming;
+  const currentMs = Date.parse(current);
+  const incomingMs = Date.parse(incoming);
+  if (!Number.isFinite(currentMs)) return incoming;
+  if (!Number.isFinite(incomingMs)) return current;
+  return incomingMs >= currentMs ? incoming : current;
+}
+
+function isIsoAtLeastAsNew(
+  incoming: string,
+  current: string | null | undefined,
+): boolean {
+  if (!current) return true;
+  const currentMs = Date.parse(current);
+  const incomingMs = Date.parse(incoming);
+  if (!Number.isFinite(currentMs) || !Number.isFinite(incomingMs)) return true;
+  return incomingMs >= currentMs;
 }
 
 const MAX_CACHED_THREADS = 25;
@@ -221,10 +266,18 @@ export class GlinkStore {
   private readonly pollIntervalMs: number;
   private readonly refreshOnFocus: boolean;
   private readonly focusRefreshThrottleMs: number;
+  private readonly onListenerError?: (error: unknown) => void;
 
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private destroyed = false;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollingActive = false;
+  private activePollIntervalMs = 0;
+  private manualPolling = false;
+  private readonly pollingLeases = new Map<symbol, number>();
+  private autoStatusRefreshPromise: Promise<void> | null = null;
   private focusCleanup: (() => void) | null = null;
   private emailProofTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly activeCleanups = new Set<() => void>();
   private lastFocusRefreshAt = 0;
 
   private statusSeq = 0;
@@ -233,17 +286,53 @@ export class GlinkStore {
   private threadSeq = 0;
   private localEventCounter = 0;
 
+  // Mutation revisions to discard stale in-flight fetches after mutations
+  private statusMutationRev = 0;
+  private changelogsMutationRev = 0;
+  private requestsMutationRev = 0;
+  private readonly threadMutationRevs = new Map<string, number>();
+
+  // Submission concurrency counter
+  private pendingSubmissions = 0;
+
+  // Active filter remembered from the winning fetchRequests()
+  private requestsStatusFilter: GlinkRequestStatusFilter | undefined = undefined;
+
+  // Known comment IDs per request for deduplication during concurrent refreshes
+  private readonly seenCommentIdsByRequest = new Map<string, Set<string>>();
+
+  // Confirmed state + pending optimistic ops queues
+  private nextOpId = 0;
+  private readonly confirmedChangelogItems = new Map<
+    string,
+    ConfirmedChangelogState
+  >();
+  private readonly lastCommittedChangelogOpId = new Map<
+    string,
+    { seen: number; read: number }
+  >();
+  private confirmedUnseenChangelogsCount = 0;
+  private confirmedUnreadChangelogsCount = 0;
+  private pendingChangelogOps: PendingChangelogOp[] = [];
+
+  private readonly confirmedRequestReadState = new Map<
+    string,
+    ConfirmedRequestReadState
+  >();
+  private readonly lastCommittedRequestOpId = new Map<string, number>();
+  private confirmedUnreadRequestsCount = 0;
+  private pendingRequestOps: PendingRequestOp[] = [];
+
   constructor(options: GlinkStoreOptions = {}) {
     this.client = options.client ?? createGlinkClient(options);
-    const desktopClient = isDesktopCapableClient(this.client)
-      ? this.client
-      : null;
+    const desktopClient = isDesktopClient(this.client) ? this.client : null;
     this.desktopMode = options.desktopMode ?? Boolean(desktopClient);
     this.openExternalUrl =
       options.openExternalUrl ?? desktopClient?.openExternalUrl;
     this.pollIntervalMs = options.pollIntervalMs ?? 60_000;
     this.refreshOnFocus = options.refreshOnFocus ?? true;
     this.focusRefreshThrottleMs = options.focusRefreshThrottleMs ?? 15_000;
+    this.onListenerError = options.onListenerError;
     this.snapshot = createInitialSnapshot({
       channel: normalizeOptionalScopeToken(options.channel, "channel"),
       app: normalizeOptionalScopeToken(options.app, "app"),
@@ -251,46 +340,48 @@ export class GlinkStore {
     });
   }
 
+  private invalidateChangelogsScope(
+    patch: Partial<Pick<GlinkSnapshot, "channel" | "app" | "visibilityMode">>,
+  ): void {
+    this.changelogsSeq++;
+    this.pendingChangelogOps = [];
+    this.confirmedChangelogItems.clear();
+    this.lastCommittedChangelogOpId.clear();
+    this.setSnapshot((prev) => ({
+      ...prev,
+      ...patch,
+      changelogs: [],
+      changelogsLoaded: false,
+      loading: { ...prev.loading, changelogs: false },
+      errors: { ...prev.errors, changelogs: null },
+    }));
+  }
+
   /** Updates the active release channel scope and invalidates loaded changelogs if changed. */
   setChannel(channel: string | null | undefined): void {
     const normalized = normalizeOptionalScopeToken(channel, "channel");
     if (normalized === this.snapshot.channel) return;
-    this.changelogsSeq++;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      channel: normalized,
-      changelogsLoaded: false,
-      errors: { ...prev.errors, changelogs: null },
-    }));
+    this.invalidateChangelogsScope({ channel: normalized });
   }
 
   /** Updates the active app scope and invalidates loaded changelogs if changed. */
   setApp(app: string | null | undefined): void {
     const normalized = normalizeOptionalScopeToken(app, "app");
     if (normalized === this.snapshot.app) return;
-    this.changelogsSeq++;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      app: normalized,
-      changelogsLoaded: false,
-      errors: { ...prev.errors, changelogs: null },
-    }));
+    this.invalidateChangelogsScope({ app: normalized });
   }
 
   /** Updates the active release channel visibility mode and invalidates loaded changelogs if changed. */
   setVisibilityMode(mode: GlinkVisibilityMode | null | undefined): void {
     const normalized = normalizeOptionalVisibilityMode(mode);
     if (normalized === this.snapshot.visibilityMode) return;
-    this.changelogsSeq++;
-    this.setSnapshot((prev) => ({
-      ...prev,
-      visibilityMode: normalized,
-      changelogsLoaded: false,
-      errors: { ...prev.errors, changelogs: null },
-    }));
+    this.invalidateChangelogsScope({ visibilityMode: normalized });
   }
 
   subscribe = (listener: () => void): (() => void) => {
+    if (this.destroyed) {
+      return () => {};
+    }
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -302,30 +393,124 @@ export class GlinkStore {
   getServerSnapshot = (): GlinkSnapshot => SERVER_SNAPSHOT;
 
   private setSnapshot(updater: (prev: GlinkSnapshot) => GlinkSnapshot): void {
+    if (this.destroyed) return;
     const next = updater(this.snapshot);
     if (next === this.snapshot) return;
     this.snapshot = next;
-    for (const listener of this.listeners) {
-      listener();
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        if (this.onListenerError) {
+          try {
+            this.onListenerError(error);
+          } catch {
+            // Never allow error reporter to break notification or mutation flow
+          }
+        } else if (
+          typeof console !== "undefined" &&
+          typeof console.error === "function"
+        ) {
+          console.error("[glink] store subscriber threw:", error);
+        }
+      }
     }
   }
 
-  startPolling(intervalMs?: number): void {
-    if (typeof window === "undefined") return;
-    const ms = intervalMs ?? this.pollIntervalMs;
+  private bumpThreadMutationRev(id: string): void {
+    this.threadMutationRevs.set(id, (this.threadMutationRevs.get(id) ?? 0) + 1);
+  }
 
-    if (ms > 0 && this.pollTimer === null) {
-      this.pollTimer = setInterval(() => {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-          return;
+  private matchesRequestsFilter(closed: boolean): boolean {
+    if (this.requestsStatusFilter === "open") return !closed;
+    if (this.requestsStatusFilter === "closed") return closed;
+    return true;
+  }
+
+  private triggerAutomaticStatusRefresh(): Promise<void> {
+    if (this.destroyed) return Promise.resolve();
+    if (this.autoStatusRefreshPromise !== null) {
+      return this.autoStatusRefreshPromise;
+    }
+    const p = this.fetchStatus()
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => {
+        if (this.autoStatusRefreshPromise === p) {
+          this.autoStatusRefreshPromise = null;
         }
-        void this.fetchStatus().catch(() => {});
-      }, ms);
+      });
+    this.autoStatusRefreshPromise = p;
+    return p;
+  }
+
+  private scheduleNextPollTick(): void {
+    if (
+      !this.pollingActive ||
+      this.destroyed ||
+      this.activePollIntervalMs <= 0 ||
+      this.pollTimer !== null
+    ) {
+      return;
+    }
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      if (!this.pollingActive || this.destroyed) return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        this.scheduleNextPollTick();
+        return;
+      }
+      void this.triggerAutomaticStatusRefresh().finally(() => {
+        this.scheduleNextPollTick();
+      });
+    }, this.activePollIntervalMs);
+  }
+
+  private resolveEffectivePollInterval(requestedMs?: number): number {
+    const candidates: number[] = [];
+    if (requestedMs !== undefined && requestedMs > 0) {
+      candidates.push(requestedMs);
+    }
+    for (const ms of this.pollingLeases.values()) {
+      if (ms > 0) candidates.push(ms);
+    }
+    if (this.manualPolling && this.activePollIntervalMs > 0) {
+      candidates.push(this.activePollIntervalMs);
+    }
+    if (candidates.length === 0) return 0;
+    return Math.min(...candidates);
+  }
+
+  private ensurePollingRunning(intervalMs: number): void {
+    if (typeof window === "undefined" || this.destroyed) return;
+
+    this.pollingActive = true;
+    const prevInterval = this.activePollIntervalMs;
+    this.activePollIntervalMs = intervalMs;
+
+    if (intervalMs > 0) {
+      if (this.pollTimer !== null && prevInterval !== intervalMs) {
+        clearTimeout(this.pollTimer);
+        this.pollTimer = null;
+      }
+      this.scheduleNextPollTick();
+    } else if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
     }
 
     if (this.refreshOnFocus && this.focusCleanup === null) {
       const handleFocus = () => {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        if (this.destroyed || !this.pollingActive) return;
+        if (
+          typeof document !== "undefined" &&
+          document.visibilityState === "hidden"
+        ) {
           return;
         }
         const now = Date.now();
@@ -333,7 +518,7 @@ export class GlinkStore {
           return;
         }
         this.lastFocusRefreshAt = now;
-        void this.fetchStatus().catch(() => {});
+        void this.triggerAutomaticStatusRefresh();
       };
 
       window.addEventListener("focus", handleFocus);
@@ -350,9 +535,11 @@ export class GlinkStore {
     }
   }
 
-  stopPolling(): void {
+  private haltPollingTimers(): void {
+    this.pollingActive = false;
+    this.activePollIntervalMs = 0;
     if (this.pollTimer !== null) {
-      clearInterval(this.pollTimer);
+      clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
     if (this.focusCleanup !== null) {
@@ -361,12 +548,71 @@ export class GlinkStore {
     }
   }
 
+  startPolling(intervalMs?: number): void {
+    if (typeof window === "undefined" || this.destroyed) return;
+    this.manualPolling = true;
+    const ms = intervalMs ?? this.pollIntervalMs;
+    this.ensurePollingRunning(ms);
+  }
+
+  /**
+   * Acquires a reference-counted polling lease (used by `<GlinkProvider />`).
+   * Releasing the lease stops polling only when no other leases or manual
+   * `startPolling()` calls remain active.
+   */
+  acquirePolling(intervalMs?: number): () => void {
+    if (typeof window === "undefined" || this.destroyed) {
+      return () => {};
+    }
+    const token = Symbol("glink-poll-lease");
+    const ms = intervalMs ?? this.pollIntervalMs;
+    this.pollingLeases.set(token, ms);
+    const effective = this.resolveEffectivePollInterval(ms);
+    this.ensurePollingRunning(effective);
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.pollingLeases.delete(token);
+      if (this.destroyed) return;
+      if (!this.manualPolling && this.pollingLeases.size === 0) {
+        this.haltPollingTimers();
+      } else {
+        const nextInterval = this.resolveEffectivePollInterval();
+        if (nextInterval !== this.activePollIntervalMs) {
+          this.ensurePollingRunning(nextInterval);
+        }
+      }
+    };
+  }
+
+  stopPolling(): void {
+    this.manualPolling = false;
+    this.pollingLeases.clear();
+    this.haltPollingTimers();
+  }
+
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.statusSeq++;
+    this.changelogsSeq++;
+    this.requestsSeq++;
+    this.threadSeq++;
     this.stopPolling();
     if (this.emailProofTimer !== null) {
       clearTimeout(this.emailProofTimer);
       this.emailProofTimer = null;
     }
+    for (const cleanup of [...this.activeCleanups]) {
+      try {
+        cleanup();
+      } catch {
+        // Ignore cleanup errors during destroy
+      }
+    }
+    this.activeCleanups.clear();
     this.listeners.clear();
   }
 
@@ -384,13 +630,14 @@ export class GlinkStore {
    * Returns true if an expired proof was cleared.
    */
   checkEmailProofExpiry(now = Date.now()): boolean {
-    if (!this.isEmailProofExpired(now)) {
+    if (this.destroyed || !this.isEmailProofExpired(now)) {
       return false;
     }
     if (this.emailProofTimer !== null) {
       clearTimeout(this.emailProofTimer);
       this.emailProofTimer = null;
     }
+    this.statusMutationRev++;
     this.setSnapshot((prev) => ({
       ...prev,
       emailProof: null,
@@ -414,8 +661,392 @@ export class GlinkStore {
     return this.snapshot.emailProof;
   }
 
+  private applyPendingChangelogOps(
+    baseChangelogs: GlinkChangelog[],
+    baseUnseen: number,
+    baseUnread: number,
+  ): {
+    changelogs: GlinkChangelog[];
+    unseenCount: number;
+    unreadCount: number;
+  } {
+    let items = baseChangelogs.map((item) => {
+      const confirmed = this.confirmedChangelogItems.get(item.id);
+      return confirmed ? { ...item, ...confirmed } : { ...item };
+    });
+    let unseenCount = baseUnseen;
+    let unreadCount = baseUnread;
+
+    for (const op of this.pendingChangelogOps) {
+      if (op.ids === null) {
+        if (op.kind === "seen") {
+          items = items.map((item) =>
+            item.seen
+              ? item
+              : { ...item, seen: true, seenAt: item.seenAt ?? op.now },
+          );
+          unseenCount = 0;
+        } else if (op.kind === "read") {
+          items = items.map((item) =>
+            item.seen && item.read
+              ? item
+              : {
+                  ...item,
+                  seen: true,
+                  seenAt: item.seenAt ?? op.now,
+                  read: true,
+                  readAt: op.now,
+                },
+          );
+          unseenCount = 0;
+          unreadCount = 0;
+        }
+        continue;
+      }
+
+      const idSet = op.ids;
+      items = items.map((item) => {
+        if (!idSet.has(item.id)) return item;
+        if (op.kind === "seen") {
+          if (item.seen) return item;
+          unseenCount = Math.max(0, unseenCount - 1);
+          return { ...item, seen: true, seenAt: item.seenAt ?? op.now };
+        }
+        if (op.kind === "read") {
+          if (item.seen && item.read) return item;
+          if (!item.seen) unseenCount = Math.max(0, unseenCount - 1);
+          if (!item.read) unreadCount = Math.max(0, unreadCount - 1);
+          return {
+            ...item,
+            seen: true,
+            seenAt: item.seenAt ?? op.now,
+            read: true,
+            readAt: op.now,
+          };
+        }
+        // unread
+        if (!item.read) return item;
+        unreadCount += 1;
+        return { ...item, read: false, readAt: null };
+      });
+    }
+
+    return { changelogs: items, unseenCount, unreadCount };
+  }
+
+  private commitChangelogOpToConfirmed(op: PendingChangelogOp): void {
+    if (op.ids === null) {
+      for (const [id, state] of this.confirmedChangelogItems.entries()) {
+        const committed = this.lastCommittedChangelogOpId.get(id) ?? {
+          seen: 0,
+          read: 0,
+        };
+        if (op.kind === "seen") {
+          if (op.opId >= committed.seen && !state.seen) {
+            state.seen = true;
+            state.seenAt = state.seenAt ?? op.now;
+            committed.seen = op.opId;
+          }
+        } else if (op.kind === "read") {
+          if (op.opId >= committed.seen && !state.seen) {
+            state.seen = true;
+            state.seenAt = state.seenAt ?? op.now;
+            committed.seen = op.opId;
+          }
+          if (op.opId >= committed.read && !state.read) {
+            state.read = true;
+            state.readAt = op.now;
+            committed.read = op.opId;
+          }
+        }
+        this.lastCommittedChangelogOpId.set(id, committed);
+      }
+      if (op.kind === "seen") {
+        this.confirmedUnseenChangelogsCount = 0;
+      } else if (op.kind === "read") {
+        this.confirmedUnseenChangelogsCount = 0;
+        this.confirmedUnreadChangelogsCount = 0;
+      }
+      return;
+    }
+
+    for (const id of op.ids) {
+      const state = this.confirmedChangelogItems.get(id);
+      if (!state) {
+        // Item is not in loaded collection: do not guess unverified counter delta
+        continue;
+      }
+      const committed = this.lastCommittedChangelogOpId.get(id) ?? {
+        seen: 0,
+        read: 0,
+      };
+      if (op.kind === "seen") {
+        if (op.opId >= committed.seen) {
+          if (!state.seen) {
+            this.confirmedUnseenChangelogsCount = Math.max(
+              0,
+              this.confirmedUnseenChangelogsCount - 1,
+            );
+            state.seen = true;
+            state.seenAt = state.seenAt ?? op.now;
+          }
+          committed.seen = op.opId;
+        }
+      } else if (op.kind === "read") {
+        if (op.opId >= committed.seen) {
+          if (!state.seen) {
+            this.confirmedUnseenChangelogsCount = Math.max(
+              0,
+              this.confirmedUnseenChangelogsCount - 1,
+            );
+            state.seen = true;
+            state.seenAt = state.seenAt ?? op.now;
+          }
+          committed.seen = op.opId;
+        }
+        if (op.opId >= committed.read) {
+          if (!state.read) {
+            this.confirmedUnreadChangelogsCount = Math.max(
+              0,
+              this.confirmedUnreadChangelogsCount - 1,
+            );
+            state.read = true;
+            state.readAt = op.now;
+          }
+          committed.read = op.opId;
+        }
+      } else if (op.kind === "unread") {
+        if (op.opId >= committed.read) {
+          if (state.read) {
+            this.confirmedUnreadChangelogsCount += 1;
+            state.read = false;
+            state.readAt = null;
+          }
+          committed.read = op.opId;
+        }
+      }
+      this.lastCommittedChangelogOpId.set(id, committed);
+    }
+  }
+
+  private recomputeChangelogsSnapshot(prev: GlinkSnapshot): GlinkSnapshot {
+    const { changelogs, unseenCount, unreadCount } =
+      this.applyPendingChangelogOps(
+        prev.changelogs,
+        this.confirmedUnseenChangelogsCount,
+        this.confirmedUnreadChangelogsCount,
+      );
+    const unreadRequests =
+      prev.status?.unreadRequests ?? prev.unreadRequestsCount;
+    return {
+      ...prev,
+      changelogs,
+      unseenChangelogsCount: unseenCount,
+      unreadChangelogsCount: unreadCount,
+      status: prev.status
+        ? {
+            ...prev.status,
+            unseenChangelogs: unseenCount,
+            unreadChangelogs: unreadCount,
+            totalUnread: unreadCount + unreadRequests,
+          }
+        : null,
+    };
+  }
+
+  private applyPendingRequestOps(
+    prev: GlinkSnapshot,
+  ): {
+    requests: GlinkRequestListItem[];
+    threadsById: Record<string, GlinkThread>;
+    activeThread: GlinkThread | null;
+    unreadRequestsCount: number;
+  } {
+    // Build working per-ID read states from confirmed map + existing snapshot
+    const workingState = new Map<string, ConfirmedRequestReadState>();
+    for (const [id, st] of this.confirmedRequestReadState.entries()) {
+      workingState.set(id, { ...st });
+    }
+    for (const r of prev.requests) {
+      if (!workingState.has(r.id)) {
+        workingState.set(r.id, {
+          seen: r.seen,
+          seenAt: r.seenAt,
+          read: r.read,
+          readAt: r.readAt,
+          unread: r.unread,
+          unreadReason: r.unreadReason,
+        });
+      }
+    }
+    for (const [id, t] of Object.entries(prev.threadsById)) {
+      if (!workingState.has(id)) {
+        workingState.set(id, {
+          seen: t.seen,
+          seenAt: null,
+          read: t.read,
+          readAt: null,
+          unread: t.unread,
+          unreadReason: t.unreadReason,
+        });
+      }
+    }
+
+    const requestById = new Map(prev.requests.map((r) => [r.id, r]));
+    let unreadRequestsCount = this.confirmedUnreadRequestsCount;
+
+    for (const op of this.pendingRequestOps) {
+      const current = workingState.get(op.id);
+      if (!current) {
+        // Unknown request ID: do not guess an unverified counter delta
+        continue;
+      }
+      if (op.kind === "read") {
+        if (current.unread) {
+          unreadRequestsCount = Math.max(0, unreadRequestsCount - 1);
+        }
+        workingState.set(op.id, {
+          seen: true,
+          seenAt: current.seenAt ?? op.now,
+          read: true,
+          readAt: op.now,
+          unread: false,
+          unreadReason: null,
+        });
+      } else {
+        if (!current.unread) {
+          unreadRequestsCount += 1;
+        }
+        const listItem = requestById.get(op.id);
+        workingState.set(op.id, {
+          ...current,
+          read: false,
+          readAt: null,
+          unread: true,
+          unreadReason:
+            current.unreadReason ??
+            listItem?.lastOwnerActivityKind ??
+            "unread",
+        });
+      }
+    }
+
+    const nextRequests = prev.requests.map((r) => {
+      const st = workingState.get(r.id);
+      if (!st) return r;
+      return {
+        ...r,
+        seen: st.seen,
+        seenAt: st.seenAt,
+        read: st.read,
+        readAt: st.readAt,
+        unread: st.unread,
+        unreadReason: st.unreadReason,
+      };
+    });
+
+    let nextThreadsById = prev.threadsById;
+    for (const [id, thread] of Object.entries(prev.threadsById)) {
+      const st = workingState.get(id);
+      if (
+        st &&
+        (thread.seen !== st.seen ||
+          thread.read !== st.read ||
+          thread.unread !== st.unread ||
+          thread.unreadReason !== st.unreadReason)
+      ) {
+        if (nextThreadsById === prev.threadsById) {
+          nextThreadsById = { ...prev.threadsById };
+        }
+        nextThreadsById[id] = {
+          ...thread,
+          seen: st.seen,
+          read: st.read,
+          unread: st.unread,
+          unreadReason: st.unreadReason,
+        };
+      }
+    }
+
+    const nextActiveThread =
+      prev.activeThreadId && nextThreadsById[prev.activeThreadId]
+        ? nextThreadsById[prev.activeThreadId]!
+        : prev.activeThread;
+
+    return {
+      requests: nextRequests,
+      threadsById: nextThreadsById,
+      activeThread: nextActiveThread,
+      unreadRequestsCount,
+    };
+  }
+
+  private commitRequestOpToConfirmed(op: PendingRequestOp): void {
+    const state = this.confirmedRequestReadState.get(op.id);
+    if (!state) {
+      // Unknown item (not loaded in requests or cached threads): avoid unverified delta
+      return;
+    }
+    const lastOp = this.lastCommittedRequestOpId.get(op.id) ?? 0;
+    if (op.opId < lastOp) {
+      // A newer operation already succeeded on this request; do not overwrite it
+      return;
+    }
+    this.lastCommittedRequestOpId.set(op.id, op.opId);
+
+    if (op.kind === "read") {
+      if (state.unread) {
+        this.confirmedUnreadRequestsCount = Math.max(
+          0,
+          this.confirmedUnreadRequestsCount - 1,
+        );
+      }
+      state.seen = true;
+      state.seenAt = state.seenAt ?? op.now;
+      state.read = true;
+      state.readAt = op.now;
+      state.unread = false;
+      state.unreadReason = null;
+    } else {
+      if (!state.unread) {
+        this.confirmedUnreadRequestsCount += 1;
+      }
+      const listItem = this.snapshot.requests.find((r) => r.id === op.id);
+      state.read = false;
+      state.readAt = null;
+      state.unread = true;
+      state.unreadReason =
+        state.unreadReason ?? listItem?.lastOwnerActivityKind ?? "unread";
+    }
+  }
+
+  private recomputeRequestsSnapshot(prev: GlinkSnapshot): GlinkSnapshot {
+    const { requests, threadsById, activeThread, unreadRequestsCount } =
+      this.applyPendingRequestOps(prev);
+    const unreadChangelogs =
+      prev.status?.unreadChangelogs ?? prev.unreadChangelogsCount;
+    return {
+      ...prev,
+      requests,
+      threadsById,
+      activeThread,
+      unreadRequestsCount,
+      status: prev.status
+        ? {
+            ...prev.status,
+            unreadRequests: unreadRequestsCount,
+            totalUnread: unreadChangelogs + unreadRequestsCount,
+          }
+        : null,
+    };
+  }
+
   async fetchStatus(signal?: AbortSignal): Promise<GlinkStatus> {
+    if (this.destroyed) {
+      throw new GlinkApiError("GlinkStore has been destroyed.", 0, "STORE_DESTROYED");
+    }
     const seq = ++this.statusSeq;
+    const startRev = this.statusMutationRev;
     this.setSnapshot((prev) => ({
       ...prev,
       loading: { ...prev.loading, status: true },
@@ -424,13 +1055,25 @@ export class GlinkStore {
 
     try {
       const status = await this.client.getStatus(signal);
-      const hasDesktopSession = isDesktopCapableClient(this.client)
-        ? await this.client.hasDesktopSession().catch(() => false)
-        : false;
-      if (seq !== this.statusSeq) {
+      if (this.destroyed || seq !== this.statusSeq) {
         return status;
       }
+      const hasDesktopSession = isDesktopClient(this.client)
+        ? await this.client.hasDesktopSession().catch(() => false)
+        : false;
+      if (this.destroyed || seq !== this.statusSeq) {
+        return status;
+      }
+
       const now = Date.now();
+      const staleCounts = startRev !== this.statusMutationRev;
+
+      if (!staleCounts) {
+        this.confirmedUnreadChangelogsCount = status.unreadChangelogs;
+        this.confirmedUnseenChangelogsCount = status.unseenChangelogs;
+        this.confirmedUnreadRequestsCount = status.unreadRequests;
+      }
+
       this.setSnapshot((prev) => {
         const hasProof = Boolean(prev.emailProof);
         const proofExpired = Boolean(
@@ -439,14 +1082,41 @@ export class GlinkStore {
             now >= prev.emailProofExpiresAt,
         );
         const keepProof = hasProof && !proofExpired;
+
+        const changelogApplied = staleCounts
+          ? {
+              unseenCount: prev.unseenChangelogsCount,
+              unreadCount: prev.unreadChangelogsCount,
+            }
+          : this.applyPendingChangelogOps(
+              prev.changelogs,
+              this.confirmedUnseenChangelogsCount,
+              this.confirmedUnreadChangelogsCount,
+            );
+        const requestApplied = staleCounts
+          ? { unreadRequestsCount: prev.unreadRequestsCount }
+          : this.applyPendingRequestOps(prev);
+
+        const unreadChangelogs = changelogApplied.unreadCount;
+        const unseenChangelogs = changelogApplied.unseenCount;
+        const unreadRequests = requestApplied.unreadRequestsCount;
+
+        const baseStatus: GlinkStatus = {
+          ...status,
+          unreadChangelogs,
+          unseenChangelogs,
+          unreadRequests,
+          totalUnread: unreadChangelogs + unreadRequests,
+        };
+
         const effectiveStatus: GlinkStatus =
-          keepProof && !status.emailVerified
+          keepProof && !baseStatus.emailVerified
             ? {
-                ...status,
+                ...baseStatus,
                 emailVerified: true,
                 canReport: true,
               }
-            : status;
+            : baseStatus;
 
         return {
           ...prev,
@@ -466,7 +1136,7 @@ export class GlinkStore {
       return status;
     } catch (err) {
       const apiErr = toApiError(err);
-      if (seq !== this.statusSeq) {
+      if (this.destroyed || seq !== this.statusSeq) {
         throw apiErr;
       }
       const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
@@ -484,7 +1154,11 @@ export class GlinkStore {
   async fetchChangelogs(
     options?: GlinkListChangelogsOptions,
   ): Promise<GlinkChangelog[]> {
+    if (this.destroyed) {
+      throw new GlinkApiError("GlinkStore has been destroyed.", 0, "STORE_DESTROYED");
+    }
     const seq = ++this.changelogsSeq;
+    const startRev = this.changelogsMutationRev;
     const channel =
       options?.channel !== undefined
         ? options.channel
@@ -524,25 +1198,51 @@ export class GlinkStore {
         typeof this.client.listChangelogs === "function"
           ? await this.client.listChangelogs(requestOptions)
           : await this.client.getChangelogs(requestOptions);
-      if (seq !== this.changelogsSeq) {
+      if (this.destroyed || seq !== this.changelogsSeq) {
         return res.changelogs;
       }
+      if (startRev !== this.changelogsMutationRev) {
+        // A changelog mutation committed while this fetch was in flight; discard stale result
+        this.setSnapshot((prev) => ({
+          ...prev,
+          loading: { ...prev.loading, changelogs: false },
+        }));
+        return res.changelogs;
+      }
+
+      this.confirmedChangelogItems.clear();
+      for (const item of res.changelogs) {
+        this.confirmedChangelogItems.set(item.id, {
+          seen: item.seen,
+          seenAt: item.seenAt,
+          read: item.read,
+          readAt: item.readAt,
+        });
+      }
+      this.confirmedUnseenChangelogsCount = res.unseenCount;
+      this.confirmedUnreadChangelogsCount = res.unreadCount;
+
       this.setSnapshot((prev) => {
+        const applied = this.applyPendingChangelogOps(
+          res.changelogs,
+          this.confirmedUnseenChangelogsCount,
+          this.confirmedUnreadChangelogsCount,
+        );
         const nextStatus = prev.status
           ? {
               ...prev.status,
-              unseenChangelogs: res.unseenCount,
-              unreadChangelogs: res.unreadCount,
-              totalUnread: res.unreadCount + prev.status.unreadRequests,
+              unseenChangelogs: applied.unseenCount,
+              unreadChangelogs: applied.unreadCount,
+              totalUnread: applied.unreadCount + prev.status.unreadRequests,
             }
           : null;
         return {
           ...prev,
           status: nextStatus,
-          changelogs: res.changelogs,
+          changelogs: applied.changelogs,
           changelogsLoaded: true,
-          unseenChangelogsCount: res.unseenCount,
-          unreadChangelogsCount: res.unreadCount,
+          unseenChangelogsCount: applied.unseenCount,
+          unreadChangelogsCount: applied.unreadCount,
           loading: { ...prev.loading, changelogs: false },
           errors: { ...prev.errors, changelogs: null },
           lastSyncedAt: Date.now(),
@@ -551,7 +1251,7 @@ export class GlinkStore {
       return res.changelogs;
     } catch (err) {
       const apiErr = toApiError(err);
-      if (seq !== this.changelogsSeq) {
+      if (this.destroyed || seq !== this.changelogsSeq) {
         throw apiErr;
       }
       const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
@@ -570,77 +1270,36 @@ export class GlinkStore {
    * Deliberately preserves `read` state and the red Bell unread badge!
    */
   async markChangelogsSeen(ids?: string[]): Promise<void> {
-    const now = new Date().toISOString();
-    const idSet = ids ? new Set(ids) : null;
-    const previousById = new Map<string, { seen: boolean; seenAt: string | null }>();
-    let changedUnseen = 0;
-
-    this.setSnapshot((curr) => {
-      const nextChangelogs = curr.changelogs.map((item) => {
-        if (idSet && !idSet.has(item.id)) return item;
-        if (item.seen) return item;
-        previousById.set(item.id, { seen: item.seen, seenAt: item.seenAt });
-        changedUnseen++;
-        return { ...item, seen: true, seenAt: item.seenAt ?? now };
-      });
-
-      if (!curr.changelogsLoaded) {
-        changedUnseen = idSet
-          ? Math.min(curr.unseenChangelogsCount, idSet.size)
-          : curr.unseenChangelogsCount;
-      }
-
-      const unseenCount = curr.changelogsLoaded
-        ? nextChangelogs.filter((c) => !c.seen).length
-        : Math.max(0, curr.unseenChangelogsCount - changedUnseen);
-
-      return {
-        ...curr,
-        changelogs: nextChangelogs,
-        unseenChangelogsCount: unseenCount,
-        // Explicitly DO NOT change unreadChangelogs or totalUnread!
-        status: curr.status
-          ? {
-              ...curr.status,
-              unseenChangelogs: unseenCount,
-            }
-          : null,
-      };
-    });
+    if (this.destroyed) return;
+    const scopeSeq = this.changelogsSeq;
+    const op: PendingChangelogOp = {
+      opId: ++this.nextOpId,
+      kind: "seen",
+      ids: ids ? new Set(ids) : null,
+      now: new Date().toISOString(),
+    };
+    this.pendingChangelogOps.push(op);
+    this.changelogsMutationRev++;
+    this.statusMutationRev++;
+    this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
 
     try {
       await this.client.markChangelogsSeen(ids);
+      if (this.destroyed || scopeSeq !== this.changelogsSeq) return;
+      this.pendingChangelogOps = this.pendingChangelogOps.filter(
+        (pending) => pending.opId !== op.opId,
+      );
+      this.commitChangelogOpToConfirmed(op);
+      this.changelogsMutationRev++;
+      this.statusMutationRev++;
+      this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
     } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedChangelogs =
-          previousById.size > 0
-            ? curr.changelogs.map((item) => {
-                const prevItem = previousById.get(item.id);
-                if (!prevItem) return item;
-                return {
-                  ...item,
-                  seen: prevItem.seen,
-                  seenAt: prevItem.seenAt,
-                };
-              })
-            : curr.changelogs;
-
-        const unseenCount = curr.changelogsLoaded
-          ? revertedChangelogs.filter((c) => !c.seen).length
-          : curr.unseenChangelogsCount + changedUnseen;
-
-        return {
-          ...curr,
-          changelogs: revertedChangelogs,
-          unseenChangelogsCount: unseenCount,
-          status: curr.status
-            ? {
-                ...curr.status,
-                unseenChangelogs: unseenCount,
-              }
-            : null,
-        };
-      });
+      if (!this.destroyed && scopeSeq === this.changelogsSeq) {
+        this.pendingChangelogOps = this.pendingChangelogOps.filter(
+          (pending) => pending.opId !== op.opId,
+        );
+        this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
+      }
       throw toApiError(err);
     }
   }
@@ -650,114 +1309,36 @@ export class GlinkStore {
    * decrementing the Bell unread badge optimistically and syncing to the BFF.
    */
   async markChangelogsRead(ids?: string[]): Promise<void> {
-    const now = new Date().toISOString();
-    const idSet = ids ? new Set(ids) : null;
-    const previousById = new Map<
-      string,
-      { seen: boolean; seenAt: string | null; read: boolean; readAt: string | null }
-    >();
-    let changedUnseen = 0;
-    let changedUnread = 0;
-
-    this.setSnapshot((curr) => {
-      const nextChangelogs = curr.changelogs.map((item) => {
-        if (idSet && !idSet.has(item.id)) return item;
-        if (item.seen && item.read) return item;
-        previousById.set(item.id, {
-          seen: item.seen,
-          seenAt: item.seenAt,
-          read: item.read,
-          readAt: item.readAt,
-        });
-        if (!item.seen) changedUnseen++;
-        if (!item.read) changedUnread++;
-        return {
-          ...item,
-          seen: true,
-          seenAt: item.seenAt ?? now,
-          read: true,
-          readAt: now,
-        };
-      });
-
-      if (!curr.changelogsLoaded) {
-        changedUnread = idSet
-          ? Math.min(curr.unreadChangelogsCount, idSet.size)
-          : curr.unreadChangelogsCount;
-        changedUnseen = idSet
-          ? Math.min(curr.unseenChangelogsCount, idSet.size)
-          : curr.unseenChangelogsCount;
-      }
-
-      const unreadCount = curr.changelogsLoaded
-        ? nextChangelogs.filter((c) => !c.read).length
-        : Math.max(0, curr.unreadChangelogsCount - changedUnread);
-
-      const unseenCount = curr.changelogsLoaded
-        ? nextChangelogs.filter((c) => !c.seen).length
-        : Math.max(0, curr.unseenChangelogsCount - changedUnseen);
-
-      const unreadRequests =
-        curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-      return {
-        ...curr,
-        changelogs: nextChangelogs,
-        unseenChangelogsCount: unseenCount,
-        unreadChangelogsCount: unreadCount,
-        status: curr.status
-          ? {
-              ...curr.status,
-              unseenChangelogs: unseenCount,
-              unreadChangelogs: unreadCount,
-              totalUnread: unreadCount + unreadRequests,
-            }
-          : null,
-      };
-    });
+    if (this.destroyed) return;
+    const scopeSeq = this.changelogsSeq;
+    const op: PendingChangelogOp = {
+      opId: ++this.nextOpId,
+      kind: "read",
+      ids: ids ? new Set(ids) : null,
+      now: new Date().toISOString(),
+    };
+    this.pendingChangelogOps.push(op);
+    this.changelogsMutationRev++;
+    this.statusMutationRev++;
+    this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
 
     try {
       await this.client.markChangelogsRead(ids);
+      if (this.destroyed || scopeSeq !== this.changelogsSeq) return;
+      this.pendingChangelogOps = this.pendingChangelogOps.filter(
+        (pending) => pending.opId !== op.opId,
+      );
+      this.commitChangelogOpToConfirmed(op);
+      this.changelogsMutationRev++;
+      this.statusMutationRev++;
+      this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
     } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedChangelogs =
-          previousById.size > 0
-            ? curr.changelogs.map((item) => {
-                const prevItem = previousById.get(item.id);
-                if (!prevItem) return item;
-                return {
-                  ...item,
-                  seen: prevItem.seen,
-                  seenAt: prevItem.seenAt,
-                  read: prevItem.read,
-                  readAt: prevItem.readAt,
-                };
-              })
-            : curr.changelogs;
-
-        const unreadCount = curr.changelogsLoaded
-          ? revertedChangelogs.filter((c) => !c.read).length
-          : curr.unreadChangelogsCount + changedUnread;
-        const unseenCount = curr.changelogsLoaded
-          ? revertedChangelogs.filter((c) => !c.seen).length
-          : curr.unseenChangelogsCount + changedUnseen;
-        const unreadRequests =
-          curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-
-        return {
-          ...curr,
-          changelogs: revertedChangelogs,
-          unseenChangelogsCount: unseenCount,
-          unreadChangelogsCount: unreadCount,
-          status: curr.status
-            ? {
-                ...curr.status,
-                unseenChangelogs: unseenCount,
-                unreadChangelogs: unreadCount,
-                totalUnread: unreadCount + unreadRequests,
-              }
-            : null,
-        };
-      });
+      if (!this.destroyed && scopeSeq === this.changelogsSeq) {
+        this.pendingChangelogOps = this.pendingChangelogOps.filter(
+          (pending) => pending.opId !== op.opId,
+        );
+        this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
+      }
       throw toApiError(err);
     }
   }
@@ -767,84 +1348,36 @@ export class GlinkStore {
    * restoring them to the Bell unread count optimistically and syncing to the BFF.
    */
   async markChangelogsUnread(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    const idSet = new Set(ids);
-    const previousById = new Map<string, { read: boolean; readAt: string | null }>();
-    let changedUnread = 0;
-
-    this.setSnapshot((curr) => {
-      const nextChangelogs = curr.changelogs.map((item) => {
-        if (!idSet.has(item.id)) return item;
-        if (!item.read) return item;
-        previousById.set(item.id, { read: item.read, readAt: item.readAt });
-        changedUnread++;
-        return {
-          ...item,
-          read: false,
-          readAt: null,
-        };
-      });
-
-      if (!curr.changelogsLoaded) {
-        changedUnread = idSet.size;
-      }
-
-      const unreadCount = curr.changelogsLoaded
-        ? nextChangelogs.filter((c) => !c.read).length
-        : curr.unreadChangelogsCount + changedUnread;
-
-      const unreadRequests =
-        curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-      return {
-        ...curr,
-        changelogs: nextChangelogs,
-        unreadChangelogsCount: unreadCount,
-        status: curr.status
-          ? {
-              ...curr.status,
-              unreadChangelogs: unreadCount,
-              totalUnread: unreadCount + unreadRequests,
-            }
-          : null,
-      };
-    });
+    if (this.destroyed || ids.length === 0) return;
+    const scopeSeq = this.changelogsSeq;
+    const op: PendingChangelogOp = {
+      opId: ++this.nextOpId,
+      kind: "unread",
+      ids: new Set(ids),
+      now: new Date().toISOString(),
+    };
+    this.pendingChangelogOps.push(op);
+    this.changelogsMutationRev++;
+    this.statusMutationRev++;
+    this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
 
     try {
       await this.client.markChangelogsUnread(ids);
+      if (this.destroyed || scopeSeq !== this.changelogsSeq) return;
+      this.pendingChangelogOps = this.pendingChangelogOps.filter(
+        (pending) => pending.opId !== op.opId,
+      );
+      this.commitChangelogOpToConfirmed(op);
+      this.changelogsMutationRev++;
+      this.statusMutationRev++;
+      this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
     } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedChangelogs =
-          previousById.size > 0
-            ? curr.changelogs.map((item) => {
-                const prevItem = previousById.get(item.id);
-                if (!prevItem) return item;
-                return {
-                  ...item,
-                  read: prevItem.read,
-                  readAt: prevItem.readAt,
-                };
-              })
-            : curr.changelogs;
-
-        const unreadCount = curr.changelogsLoaded
-          ? revertedChangelogs.filter((c) => !c.read).length
-          : Math.max(0, curr.unreadChangelogsCount - changedUnread);
-        const unreadRequests =
-          curr.status?.unreadRequests ?? curr.unreadRequestsCount;
-
-        return {
-          ...curr,
-          changelogs: revertedChangelogs,
-          unreadChangelogsCount: unreadCount,
-          status: curr.status
-            ? {
-                ...curr.status,
-                unreadChangelogs: unreadCount,
-                totalUnread: unreadCount + unreadRequests,
-              }
-            : null,
-        };
-      });
+      if (!this.destroyed && scopeSeq === this.changelogsSeq) {
+        this.pendingChangelogOps = this.pendingChangelogOps.filter(
+          (pending) => pending.opId !== op.opId,
+        );
+        this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
+      }
       throw toApiError(err);
     }
   }
@@ -853,7 +1386,11 @@ export class GlinkStore {
     status?: GlinkRequestStatusFilter;
     signal?: AbortSignal;
   }): Promise<GlinkRequestListItem[]> {
+    if (this.destroyed) {
+      throw new GlinkApiError("GlinkStore has been destroyed.", 0, "STORE_DESTROYED");
+    }
     const seq = ++this.requestsSeq;
+    const startRev = this.requestsMutationRev;
     this.setSnapshot((prev) => ({
       ...prev,
       loading: { ...prev.loading, requests: true },
@@ -862,33 +1399,47 @@ export class GlinkStore {
 
     try {
       const res = await this.client.getRequests(options);
-      if (seq !== this.requestsSeq) {
+      if (this.destroyed || seq !== this.requestsSeq) {
         return res.requests;
       }
+      if (startRev !== this.requestsMutationRev) {
+        // A mutation committed after this fetch started; discard stale list
+        this.setSnapshot((prev) => ({
+          ...prev,
+          loading: { ...prev.loading, requests: false },
+        }));
+        return res.requests;
+      }
+
+      this.requestsStatusFilter = options?.status;
+      this.confirmedUnreadRequestsCount = res.unreadCount;
+      for (const r of res.requests) {
+        this.confirmedRequestReadState.set(r.id, {
+          seen: r.seen,
+          seenAt: r.seenAt,
+          read: r.read,
+          readAt: r.readAt,
+          unread: r.unread,
+          unreadReason: r.unreadReason,
+        });
+      }
+
       this.setSnapshot((prev) => {
-        const unreadChangelogs =
-          prev.status?.unreadChangelogs ?? prev.unreadChangelogsCount;
-        return {
+        const baseSnapshot: GlinkSnapshot = {
           ...prev,
           requests: res.requests,
           requestsLoaded: true,
           unreadRequestsCount: res.unreadCount,
-          status: prev.status
-            ? {
-                ...prev.status,
-                unreadRequests: res.unreadCount,
-                totalUnread: unreadChangelogs + res.unreadCount,
-              }
-            : null,
           loading: { ...prev.loading, requests: false },
           errors: { ...prev.errors, requests: null },
           lastSyncedAt: Date.now(),
         };
+        return this.recomputeRequestsSnapshot(baseSnapshot);
       });
       return res.requests;
     } catch (err) {
       const apiErr = toApiError(err);
-      if (seq !== this.requestsSeq) {
+      if (this.destroyed || seq !== this.requestsSeq) {
         throw apiErr;
       }
       const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
@@ -906,7 +1457,11 @@ export class GlinkStore {
     id: string,
     options?: { signal?: AbortSignal },
   ): Promise<GlinkThread> {
+    if (this.destroyed) {
+      throw new GlinkApiError("GlinkStore has been destroyed.", 0, "STORE_DESTROYED");
+    }
     const seq = ++this.threadSeq;
+    const startThreadRev = this.threadMutationRevs.get(id) ?? 0;
     this.setSnapshot((prev) => ({
       ...prev,
       activeThreadId: id,
@@ -917,9 +1472,47 @@ export class GlinkStore {
 
     try {
       const thread = await this.client.getRequest(id, options);
-      if (seq !== this.threadSeq) {
+      if (this.destroyed || seq !== this.threadSeq) {
         return thread;
       }
+      if (startThreadRev !== (this.threadMutationRevs.get(id) ?? 0)) {
+        // A mutation committed on this thread while openThread was in flight
+        this.setSnapshot((prev) => ({
+          ...prev,
+          loading: { ...prev.loading, thread: false },
+        }));
+        return thread;
+      }
+
+      // Track known comment IDs for deduplication
+      let seenComments = this.seenCommentIdsByRequest.get(id);
+      if (!seenComments) {
+        seenComments = new Set<string>();
+        this.seenCommentIdsByRequest.set(id, seenComments);
+      }
+      for (const c of thread.comments) {
+        seenComments.add(c.id);
+      }
+
+      // Compute delta against previously known confirmed state (preserving aggregate counts)
+      const prevKnown =
+        this.confirmedRequestReadState.get(id) ??
+        this.snapshot.requests.find((r) => r.id === id) ??
+        this.snapshot.threadsById[id];
+      if (prevKnown && prevKnown.unread !== thread.unread) {
+        this.confirmedUnreadRequestsCount = thread.unread
+          ? this.confirmedUnreadRequestsCount + 1
+          : Math.max(0, this.confirmedUnreadRequestsCount - 1);
+      }
+      this.confirmedRequestReadState.set(id, {
+        seen: thread.seen,
+        seenAt: prevKnown && "seenAt" in prevKnown ? prevKnown.seenAt : null,
+        read: thread.read,
+        readAt: prevKnown && "readAt" in prevKnown ? prevKnown.readAt : null,
+        unread: thread.unread,
+        unreadReason: thread.unreadReason,
+      });
+
       this.setSnapshot((prev) => {
         const nextRequests = prev.requests.map((r) =>
           r.id === id
@@ -936,34 +1529,21 @@ export class GlinkStore {
               }
             : r,
         );
-        const unreadRequests = prev.requestsLoaded
-          ? nextRequests.filter((r) => r.unread).length
-          : prev.unreadRequestsCount;
-        const unreadChangelogs =
-          prev.status?.unreadChangelogs ?? prev.unreadChangelogsCount;
-
-        return {
+        const baseSnapshot: GlinkSnapshot = {
           ...prev,
           activeThreadId: id,
           activeThread: thread,
           threadsById: setCachedThread(prev.threadsById, id, thread, id),
           requests: nextRequests,
-          unreadRequestsCount: unreadRequests,
-          status: prev.status
-            ? {
-                ...prev.status,
-                unreadRequests,
-                totalUnread: unreadChangelogs + unreadRequests,
-              }
-            : null,
           loading: { ...prev.loading, thread: false },
           errors: { ...prev.errors, thread: null },
         };
+        return this.recomputeRequestsSnapshot(baseSnapshot);
       });
       return thread;
     } catch (err) {
       const apiErr = toApiError(err);
-      if (seq !== this.threadSeq) {
+      if (this.destroyed || seq !== this.threadSeq) {
         throw apiErr;
       }
       const desktopUnauthorized = this.desktopMode && apiErr.status === 401;
@@ -978,270 +1558,109 @@ export class GlinkStore {
   }
 
   closeActiveThread(): void {
+    ++this.threadSeq;
     this.setSnapshot((prev) => ({
       ...prev,
       activeThreadId: null,
       activeThread: null,
+      loading: { ...prev.loading, thread: false },
+      errors: { ...prev.errors, thread: null },
     }));
   }
 
   async markRequestRead(id: string): Promise<void> {
-    const now = new Date().toISOString();
-    let prevReqState: {
-      seen: boolean;
-      seenAt: string | null;
-      read: boolean;
-      readAt: string | null;
-      unread: boolean;
-      unreadReason: GlinkRequestListItem["unreadReason"];
-    } | null = null;
-    let prevThreadState: {
-      seen: boolean;
-      read: boolean;
-      unread: boolean;
-      unreadReason: GlinkThread["unreadReason"];
-    } | null = null;
-    let decrementedUnloaded = 0;
-
-    this.setSnapshot((curr) => {
-      const nextRequests = curr.requests.map((r) => {
-        if (r.id !== id) return r;
-        prevReqState = {
-          seen: r.seen,
-          seenAt: r.seenAt,
-          read: r.read,
-          readAt: r.readAt,
-          unread: r.unread,
-          unreadReason: r.unreadReason,
-        };
-        return {
-          ...r,
-          seen: true,
-          seenAt: r.seenAt ?? now,
-          read: true,
-          readAt: now,
-          unread: false,
-          unreadReason: null,
-        };
-      });
-
-      const existingThread = curr.threadsById[id];
-      let nextThread: GlinkThread | undefined;
-      if (existingThread) {
-        prevThreadState = {
-          seen: existingThread.seen,
-          read: existingThread.read,
-          unread: existingThread.unread,
-          unreadReason: existingThread.unreadReason,
-        };
-        nextThread = {
-          ...existingThread,
-          seen: true,
-          read: true,
-          unread: false,
-          unreadReason: null,
-        };
-      }
-
-      if (!curr.requestsLoaded && curr.unreadRequestsCount > 0) {
-        decrementedUnloaded = 1;
-      }
-
-      const unreadRequests = curr.requestsLoaded
-        ? nextRequests.filter((r) => r.unread).length
-        : Math.max(0, curr.unreadRequestsCount - decrementedUnloaded);
-      const unreadChangelogs =
-        curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-
-      return {
-        ...curr,
-        requests: nextRequests,
-        unreadRequestsCount: unreadRequests,
-        activeThread:
-          curr.activeThreadId === id && nextThread ? nextThread : curr.activeThread,
-        threadsById: nextThread
-          ? setCachedThread(curr.threadsById, id, nextThread, curr.activeThreadId)
-          : curr.threadsById,
-        status: curr.status
-          ? {
-              ...curr.status,
-              unreadRequests,
-              totalUnread: unreadChangelogs + unreadRequests,
-            }
-          : null,
-      };
-    });
+    if (this.destroyed) return;
+    const op: PendingRequestOp = {
+      opId: ++this.nextOpId,
+      id,
+      kind: "read",
+      now: new Date().toISOString(),
+    };
+    this.pendingRequestOps.push(op);
+    this.requestsMutationRev++;
+    this.statusMutationRev++;
+    this.bumpThreadMutationRev(id);
+    this.setSnapshot((curr) => this.recomputeRequestsSnapshot(curr));
 
     try {
       await this.client.markRequestRead(id);
+      if (this.destroyed) return;
+      this.pendingRequestOps = this.pendingRequestOps.filter(
+        (pending) => pending.opId !== op.opId,
+      );
+      this.commitRequestOpToConfirmed(op);
+      this.requestsMutationRev++;
+      this.statusMutationRev++;
+      this.bumpThreadMutationRev(id);
+      this.setSnapshot((curr) => this.recomputeRequestsSnapshot(curr));
     } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedRequests = prevReqState
-          ? curr.requests.map((r) =>
-              r.id === id ? { ...r, ...prevReqState } : r,
-            )
-          : curr.requests;
-
-        const existingThread = curr.threadsById[id];
-        const revertedThread =
-          existingThread && prevThreadState
-            ? { ...existingThread, ...prevThreadState }
-            : undefined;
-
-        const unreadRequests = curr.requestsLoaded
-          ? revertedRequests.filter((r) => r.unread).length
-          : curr.unreadRequestsCount + decrementedUnloaded;
-        const unreadChangelogs =
-          curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-
-        return {
-          ...curr,
-          requests: revertedRequests,
-          unreadRequestsCount: unreadRequests,
-          activeThread:
-            curr.activeThreadId === id && revertedThread
-              ? revertedThread
-              : curr.activeThread,
-          threadsById: revertedThread
-            ? setCachedThread(curr.threadsById, id, revertedThread, curr.activeThreadId)
-            : curr.threadsById,
-          status: curr.status
-            ? {
-                ...curr.status,
-                unreadRequests,
-                totalUnread: unreadChangelogs + unreadRequests,
-              }
-            : null,
-        };
-      });
+      if (!this.destroyed) {
+        this.pendingRequestOps = this.pendingRequestOps.filter(
+          (pending) => pending.opId !== op.opId,
+        );
+        this.setSnapshot((curr) => this.recomputeRequestsSnapshot(curr));
+      }
       throw toApiError(err);
     }
   }
 
   async markRequestUnread(id: string): Promise<void> {
-    let prevReqState: {
-      read: boolean;
-      readAt: string | null;
-      unread: boolean;
-      unreadReason: GlinkRequestListItem["unreadReason"];
-    } | null = null;
-    let prevThreadState: {
-      read: boolean;
-      unread: boolean;
-      unreadReason: GlinkThread["unreadReason"];
-    } | null = null;
-    let incrementedUnloaded = 0;
-
-    this.setSnapshot((curr) => {
-      const nextRequests = curr.requests.map((r) => {
-        if (r.id !== id) return r;
-        prevReqState = {
-          read: r.read,
-          readAt: r.readAt,
-          unread: r.unread,
-          unreadReason: r.unreadReason,
-        };
-        return {
-          ...r,
-          read: false,
-          readAt: null,
-          unread: true,
-          unreadReason: r.unreadReason ?? r.lastOwnerActivityKind ?? "unread",
-        };
-      });
-
-      const existingThread = curr.threadsById[id];
-      let nextThread: GlinkThread | undefined;
-      if (existingThread) {
-        prevThreadState = {
-          read: existingThread.read,
-          unread: existingThread.unread,
-          unreadReason: existingThread.unreadReason,
-        };
-        nextThread = {
-          ...existingThread,
-          read: false,
-          unread: true,
-          unreadReason: existingThread.unreadReason ?? "unread",
-        };
-      }
-
-      if (!curr.requestsLoaded) {
-        incrementedUnloaded = 1;
-      }
-
-      const unreadRequests = curr.requestsLoaded
-        ? nextRequests.filter((r) => r.unread).length
-        : curr.unreadRequestsCount + incrementedUnloaded;
-      const unreadChangelogs =
-        curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-
-      return {
-        ...curr,
-        requests: nextRequests,
-        unreadRequestsCount: unreadRequests,
-        activeThread:
-          curr.activeThreadId === id && nextThread ? nextThread : curr.activeThread,
-        threadsById: nextThread
-          ? setCachedThread(curr.threadsById, id, nextThread, curr.activeThreadId)
-          : curr.threadsById,
-        status: curr.status
-          ? {
-              ...curr.status,
-              unreadRequests,
-              totalUnread: unreadChangelogs + unreadRequests,
-            }
-          : null,
-      };
-    });
+    if (this.destroyed) return;
+    const op: PendingRequestOp = {
+      opId: ++this.nextOpId,
+      id,
+      kind: "unread",
+      now: new Date().toISOString(),
+    };
+    this.pendingRequestOps.push(op);
+    this.requestsMutationRev++;
+    this.statusMutationRev++;
+    this.bumpThreadMutationRev(id);
+    this.setSnapshot((curr) => this.recomputeRequestsSnapshot(curr));
 
     try {
       await this.client.markRequestUnread(id);
+      if (this.destroyed) return;
+      this.pendingRequestOps = this.pendingRequestOps.filter(
+        (pending) => pending.opId !== op.opId,
+      );
+      this.commitRequestOpToConfirmed(op);
+      this.requestsMutationRev++;
+      this.statusMutationRev++;
+      this.bumpThreadMutationRev(id);
+      this.setSnapshot((curr) => this.recomputeRequestsSnapshot(curr));
     } catch (err) {
-      this.setSnapshot((curr) => {
-        const revertedRequests = prevReqState
-          ? curr.requests.map((r) =>
-              r.id === id ? { ...r, ...prevReqState } : r,
-            )
-          : curr.requests;
-
-        const existingThread = curr.threadsById[id];
-        const revertedThread =
-          existingThread && prevThreadState
-            ? { ...existingThread, ...prevThreadState }
-            : undefined;
-
-        const unreadRequests = curr.requestsLoaded
-          ? revertedRequests.filter((r) => r.unread).length
-          : Math.max(0, curr.unreadRequestsCount - incrementedUnloaded);
-        const unreadChangelogs =
-          curr.status?.unreadChangelogs ?? curr.unreadChangelogsCount;
-
-        return {
-          ...curr,
-          requests: revertedRequests,
-          unreadRequestsCount: unreadRequests,
-          activeThread:
-            curr.activeThreadId === id && revertedThread
-              ? revertedThread
-              : curr.activeThread,
-          threadsById: revertedThread
-            ? setCachedThread(curr.threadsById, id, revertedThread, curr.activeThreadId)
-            : curr.threadsById,
-          status: curr.status
-            ? {
-                ...curr.status,
-                unreadRequests,
-                totalUnread: unreadChangelogs + unreadRequests,
-              }
-            : null,
-        };
-      });
+      if (!this.destroyed) {
+        this.pendingRequestOps = this.pendingRequestOps.filter(
+          (pending) => pending.opId !== op.opId,
+        );
+        this.setSnapshot((curr) => this.recomputeRequestsSnapshot(curr));
+      }
       throw toApiError(err);
     }
   }
 
+  private beginSubmission(): void {
+    this.pendingSubmissions++;
+    this.setSnapshot((prev) =>
+      prev.loading.submitting
+        ? prev
+        : {
+            ...prev,
+            loading: { ...prev.loading, submitting: true },
+          },
+    );
+  }
+
+  private finishSubmission(): boolean {
+    this.pendingSubmissions = Math.max(0, this.pendingSubmissions - 1);
+    return this.pendingSubmissions > 0;
+  }
+
   async createRequest(input: GlinkCreateRequestInput): Promise<GlinkCreatedRequest> {
+    if (this.destroyed) {
+      throw new GlinkApiError("GlinkStore has been destroyed.", 0, "STORE_DESTROYED");
+    }
     const expired = this.checkEmailProofExpiry();
     if (expired && !input.emailProof && !this.snapshot.status?.glinkAccount) {
       throw new GlinkApiError(
@@ -1251,10 +1670,7 @@ export class GlinkStore {
       );
     }
 
-    this.setSnapshot((prev) => ({
-      ...prev,
-      loading: { ...prev.loading, submitting: true },
-    }));
+    this.beginSubmission();
 
     try {
       const payload: GlinkCreateRequestInput = {
@@ -1262,6 +1678,21 @@ export class GlinkStore {
         emailProof: input.emailProof ?? this.getValidEmailProof() ?? undefined,
       };
       const created = await this.client.createRequest(payload);
+      const stillSubmitting = this.finishSubmission();
+
+      if (this.destroyed) {
+        return created;
+      }
+
+      this.requestsMutationRev++;
+      this.confirmedRequestReadState.set(created.id, {
+        seen: true,
+        seenAt: created.createdAt,
+        read: true,
+        readAt: created.createdAt,
+        unread: false,
+        unreadReason: null,
+      });
 
       const listItem: GlinkRequestListItem = {
         id: created.id,
@@ -1289,24 +1720,30 @@ export class GlinkStore {
         unreadReason: null,
       };
 
+      const shouldInclude = this.matchesRequestsFilter(created.closed);
       this.setSnapshot((prev) => ({
         ...prev,
-        requests: [listItem, ...prev.requests.filter((r) => r.id !== created.id)],
-        loading: { ...prev.loading, submitting: false },
+        requests: shouldInclude
+          ? [listItem, ...prev.requests.filter((r) => r.id !== created.id)]
+          : prev.requests,
+        loading: { ...prev.loading, submitting: stillSubmitting },
       }));
 
       return created;
     } catch (err) {
+      const stillSubmitting = this.finishSubmission();
       const apiErr = toApiError(err);
-      const desktopUnauthorized =
-        this.desktopMode &&
-        apiErr.status === 401 &&
-        apiErr.code !== "EMAIL_PROOF_EXPIRED";
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        loading: { ...prev.loading, submitting: false },
-      }));
+      if (!this.destroyed) {
+        const desktopUnauthorized =
+          this.desktopMode &&
+          apiErr.status === 401 &&
+          apiErr.code !== "EMAIL_PROOF_EXPIRED";
+        this.setSnapshot((prev) => ({
+          ...prev,
+          needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
+          loading: { ...prev.loading, submitting: stillSubmitting },
+        }));
+      }
       throw apiErr;
     }
   }
@@ -1315,104 +1752,190 @@ export class GlinkStore {
     requestId: string,
     input: { text: string; imageIds?: string[] },
   ): Promise<GlinkComment> {
-    this.setSnapshot((prev) => ({
-      ...prev,
-      loading: { ...prev.loading, submitting: true },
-    }));
+    if (this.destroyed) {
+      throw new GlinkApiError("GlinkStore has been destroyed.", 0, "STORE_DESTROYED");
+    }
+    this.beginSubmission();
 
     try {
       const comment = await this.client.addComment(requestId, input);
+      const stillSubmitting = this.finishSubmission();
+
+      if (this.destroyed) {
+        return comment;
+      }
+
       const now = new Date().toISOString();
+      this.requestsMutationRev++;
+      this.statusMutationRev++;
+      this.bumpThreadMutationRev(requestId);
+
+      let seenSet = this.seenCommentIdsByRequest.get(requestId);
+      if (!seenSet) {
+        seenSet = new Set<string>();
+        this.seenCommentIdsByRequest.set(requestId, seenSet);
+      }
+      const alreadySeenComment = seenSet.has(comment.id);
+      seenSet.add(comment.id);
+
+      const prevKnown =
+        this.confirmedRequestReadState.get(requestId) ??
+        this.snapshot.requests.find((r) => r.id === requestId) ??
+        this.snapshot.threadsById[requestId];
+      if (prevKnown && prevKnown.unread) {
+        this.confirmedUnreadRequestsCount = Math.max(
+          0,
+          this.confirmedUnreadRequestsCount - 1,
+        );
+      }
+      if (prevKnown) {
+        this.confirmedRequestReadState.set(requestId, {
+          seen: true,
+          seenAt:
+            prevKnown && "seenAt" in prevKnown && prevKnown.seenAt
+              ? prevKnown.seenAt
+              : now,
+          read: true,
+          readAt: now,
+          unread: false,
+          unreadReason: null,
+        });
+      }
 
       this.setSnapshot((prev) => {
         const existingThread = prev.threadsById[requestId];
-        const nextThread: GlinkThread | undefined = existingThread
-          ? {
+        let threadAlreadyHadComment = alreadySeenComment;
+        let nextThread: GlinkThread | undefined;
+
+        if (existingThread) {
+          const existingIdx = existingThread.comments.findIndex(
+            (c) => c.id === comment.id,
+          );
+          if (existingIdx >= 0) {
+            threadAlreadyHadComment = true;
+            const nextComments = existingThread.comments.map((c, idx) =>
+              idx === existingIdx ? comment : c,
+            );
+            nextThread = {
               ...existingThread,
-              updatedAt: comment.createdAt,
+              updatedAt: pickNewerIso(
+                existingThread.updatedAt,
+                comment.createdAt,
+              ),
+              seen: true,
+              read: true,
+              unread: false,
+              unreadReason: null,
+              comments: nextComments,
+            };
+          } else {
+            nextThread = {
+              ...existingThread,
+              updatedAt: pickNewerIso(
+                existingThread.updatedAt,
+                comment.createdAt,
+              ),
               seen: true,
               read: true,
               unread: false,
               unreadReason: null,
               comments: [...existingThread.comments, comment],
-            }
-          : undefined;
+            };
+          }
+        }
 
-        const nextRequests = prev.requests.map((r) =>
-          r.id === requestId
-            ? {
-                ...r,
-                updatedAt: comment.createdAt,
-                commentCount: r.commentCount + 1,
-                lastCommentAt: comment.createdAt,
-                lastCommentByOwner: comment.author.kind === "owner",
-                seen: true,
-                seenAt: r.seenAt ?? now,
-                read: true,
-                readAt: now,
-                unread: false,
-                unreadReason: null,
-              }
-            : r,
-        );
+        const nextRequests = prev.requests.map((r) => {
+          if (r.id !== requestId) return r;
+          const nextCommentCount = nextThread
+            ? Math.max(
+                threadAlreadyHadComment ? r.commentCount : r.commentCount + 1,
+                nextThread.comments.length,
+              )
+            : threadAlreadyHadComment
+              ? r.commentCount
+              : r.commentCount + 1;
+          const incomingIsNewest = isIsoAtLeastAsNew(
+            comment.createdAt,
+            r.lastCommentAt,
+          );
+          return {
+            ...r,
+            updatedAt: pickNewerIso(r.updatedAt, comment.createdAt),
+            commentCount: nextCommentCount,
+            lastCommentAt: pickNewerIso(r.lastCommentAt, comment.createdAt),
+            lastCommentByOwner: incomingIsNewest
+              ? comment.author.kind === "owner"
+              : r.lastCommentByOwner,
+            seen: true,
+            seenAt: r.seenAt ?? now,
+            read: true,
+            readAt: now,
+            unread: false,
+            unreadReason: null,
+          };
+        });
 
-        const unreadRequests = prev.requestsLoaded
-          ? nextRequests.filter((r) => r.unread).length
-          : prev.unreadRequestsCount;
-        const unreadChangelogs =
-          prev.status?.unreadChangelogs ?? prev.unreadChangelogsCount;
-
-        return {
+        const baseSnapshot: GlinkSnapshot = {
           ...prev,
           requests: nextRequests,
-          unreadRequestsCount: unreadRequests,
           activeThread:
             prev.activeThreadId === requestId && nextThread
               ? nextThread
               : prev.activeThread,
           threadsById: nextThread
-            ? setCachedThread(prev.threadsById, requestId, nextThread, prev.activeThreadId)
+            ? setCachedThread(
+                prev.threadsById,
+                requestId,
+                nextThread,
+                prev.activeThreadId,
+              )
             : prev.threadsById,
-          status: prev.status
-            ? {
-                ...prev.status,
-                unreadRequests,
-                totalUnread: unreadChangelogs + unreadRequests,
-              }
-            : null,
-          loading: { ...prev.loading, submitting: false },
+          loading: { ...prev.loading, submitting: stillSubmitting },
         };
+        return this.recomputeRequestsSnapshot(baseSnapshot);
       });
 
       return comment;
     } catch (err) {
+      const stillSubmitting = this.finishSubmission();
       const apiErr = toApiError(err);
-      const desktopUnauthorized =
-        this.desktopMode &&
-        apiErr.status === 401 &&
-        apiErr.code !== "EMAIL_PROOF_EXPIRED";
-      this.setSnapshot((prev) => ({
-        ...prev,
-        needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
-        loading: { ...prev.loading, submitting: false },
-      }));
+      if (!this.destroyed) {
+        const desktopUnauthorized =
+          this.desktopMode &&
+          apiErr.status === 401 &&
+          apiErr.code !== "EMAIL_PROOF_EXPIRED";
+        this.setSnapshot((prev) => ({
+          ...prev,
+          needsDesktopAuth: desktopUnauthorized ? true : prev.needsDesktopAuth,
+          loading: { ...prev.loading, submitting: stillSubmitting },
+        }));
+      }
       throw apiErr;
     }
   }
 
   async closeRequest(id: string): Promise<void> {
+    if (this.destroyed) return;
     const res = await this.client.closeRequest(id);
+    if (this.destroyed) return;
     this.applyClosedState(id, res.closed);
   }
 
   async reopenRequest(id: string): Promise<void> {
+    if (this.destroyed) return;
     const res = await this.client.reopenRequest(id);
+    if (this.destroyed) return;
     this.applyClosedState(id, res.closed);
   }
 
   private applyClosedState(id: string, closed: boolean): void {
+    if (this.destroyed) return;
     const now = new Date().toISOString();
     const statusLabel = closed ? "Closed" : "Open";
+    this.requestsMutationRev++;
+    this.bumpThreadMutationRev(id);
+
+    const matchesFilter = this.matchesRequestsFilter(closed);
 
     this.setSnapshot((prev) => {
       const existing = prev.threadsById[id];
@@ -1434,11 +1957,15 @@ export class GlinkStore {
           }
         : undefined;
 
+      const nextRequests = matchesFilter
+        ? prev.requests.map((r) =>
+            r.id === id ? { ...r, closed, statusLabel, updatedAt: now } : r,
+          )
+        : prev.requests.filter((r) => r.id !== id);
+
       return {
         ...prev,
-        requests: prev.requests.map((r) =>
-          r.id === id ? { ...r, closed, statusLabel, updatedAt: now } : r,
-        ),
+        requests: nextRequests,
         activeThread:
           prev.activeThreadId === id && nextThread ? nextThread : prev.activeThread,
         threadsById: nextThread
@@ -1457,7 +1984,11 @@ export class GlinkStore {
     code: string,
   ): Promise<GlinkVerifyConfirm> {
     const res = await this.client.confirmVerify({ challengeId, code });
+    if (this.destroyed) {
+      return res;
+    }
     if (res.verified) {
+      this.statusMutationRev++;
       const parsedExpiry = res.expiresAt ? Date.parse(res.expiresAt) : NaN;
       const emailProofExpiresAt = Number.isFinite(parsedExpiry)
         ? parsedExpiry
@@ -1500,7 +2031,7 @@ export class GlinkStore {
             : null,
         }));
 
-        if (emailProofExpiresAt !== null) {
+        if (emailProofExpiresAt !== null && !this.destroyed) {
           const delay = emailProofExpiresAt - now;
           if (delay > 0 && delay <= MAX_TIMEOUT_MS) {
             this.emailProofTimer = setTimeout(() => {
@@ -1518,7 +2049,7 @@ export class GlinkStore {
     email: string,
     deviceName?: string,
   ): Promise<GlinkVerifyStart> {
-    if (!isDesktopCapableClient(this.client)) {
+    if (!isDesktopClient(this.client)) {
       throw new GlinkApiError(
         "Desktop authentication requires a desktop client.",
         0,
@@ -1531,7 +2062,7 @@ export class GlinkStore {
   async confirmDesktopAuth(
     input: GlinkDesktopAuthConfirmInput,
   ): Promise<GlinkDesktopAuthSession> {
-    if (!isDesktopCapableClient(this.client)) {
+    if (!isDesktopClient(this.client)) {
       throw new GlinkApiError(
         "Desktop authentication requires a desktop client.",
         0,
@@ -1539,12 +2070,15 @@ export class GlinkStore {
       );
     }
     const session = await this.client.confirmDesktopAuth(input);
+    if (this.destroyed) return session;
+
     const shouldRefreshChangelogs = Boolean(
       this.snapshot.changelogsLoaded || this.snapshot.errors.changelogs,
     );
     const shouldRefreshRequests = Boolean(
       this.snapshot.requestsLoaded || this.snapshot.errors.requests,
     );
+    const activeFilter = this.requestsStatusFilter;
 
     this.setSnapshot((prev) => ({
       ...prev,
@@ -1561,14 +2095,16 @@ export class GlinkStore {
     await Promise.allSettled([
       this.fetchStatus(),
       shouldRefreshChangelogs ? this.fetchChangelogs() : Promise.resolve(),
-      shouldRefreshRequests ? this.fetchRequests() : Promise.resolve(),
+      shouldRefreshRequests
+        ? this.fetchRequests(activeFilter ? { status: activeFilter } : undefined)
+        : Promise.resolve(),
     ]);
 
     return session;
   }
 
   async signOutDesktop(): Promise<void> {
-    if (!isDesktopCapableClient(this.client)) {
+    if (!isDesktopClient(this.client)) {
       throw new GlinkApiError(
         "Desktop sign-out requires a desktop client.",
         0,
@@ -1576,10 +2112,28 @@ export class GlinkStore {
       );
     }
     await this.client.signOutDesktop();
+    if (this.destroyed) return;
+
     if (this.emailProofTimer !== null) {
       clearTimeout(this.emailProofTimer);
       this.emailProofTimer = null;
     }
+    this.statusSeq++;
+    this.changelogsSeq++;
+    this.requestsSeq++;
+    this.threadSeq++;
+    this.requestsStatusFilter = undefined;
+    this.pendingChangelogOps = [];
+    this.confirmedChangelogItems.clear();
+    this.lastCommittedChangelogOpId.clear();
+    this.confirmedUnseenChangelogsCount = 0;
+    this.confirmedUnreadChangelogsCount = 0;
+    this.pendingRequestOps = [];
+    this.confirmedRequestReadState.clear();
+    this.lastCommittedRequestOpId.clear();
+    this.confirmedUnreadRequestsCount = 0;
+    this.seenCommentIdsByRequest.clear();
+
     this.setSnapshot((prev) => ({
       ...prev,
       status: null,
@@ -1596,6 +2150,13 @@ export class GlinkStore {
       emailProof: null,
       emailProofExpiresAt: null,
       hasDesktopSession: false,
+      loading: {
+        ...prev.loading,
+        status: false,
+        changelogs: false,
+        requests: false,
+        thread: false,
+      },
       errors: {
         status: null,
         changelogs: null,
@@ -1606,18 +2167,74 @@ export class GlinkStore {
     await this.fetchStatus().catch(() => {});
   }
 
+  private async refreshStatusBounded(
+    deadline: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.destroyed || signal?.aborted) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+
+    const refreshController = new AbortController();
+    const onSignalAbort = () => {
+      refreshController.abort();
+    };
+    signal?.addEventListener("abort", onSignalAbort, { once: true });
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      signal?.removeEventListener("abort", onSignalAbort);
+      this.activeCleanups.delete(cleanup);
+    };
+    this.activeCleanups.add(cleanup);
+
+    try {
+      await Promise.race([
+        this.fetchStatus(refreshController.signal).catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            timer = null;
+            refreshController.abort();
+            resolve();
+          }, remaining);
+        }),
+        ...(signal
+          ? [
+              new Promise<void>((resolve) => {
+                if (signal.aborted) {
+                  resolve();
+                  return;
+                }
+                signal.addEventListener("abort", () => resolve(), {
+                  once: true,
+                });
+              }),
+            ]
+          : []),
+      ]);
+    } finally {
+      cleanup();
+    }
+  }
+
   private async connectAccountViaDesktop(
     desktopClient: GlinkDesktopClient,
     options: GlinkConnectPopupOptions,
   ): Promise<GlinkOAuthPopupResult> {
+    const timeoutMs = options.timeoutMs ?? 5 * 60_000;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
     const result = await desktopClient.connectAccountDesktop({
       pollIntervalMs: options.pollIntervalMs,
       timeoutMs: options.timeoutMs,
       signal: options.signal,
       deepLinkScheme: options.deepLinkScheme,
     });
-    if (result.ok) {
-      await this.fetchStatus().catch(() => {});
+    if (result.ok && !this.destroyed) {
+      await this.refreshStatusBounded(deadline, options.signal);
     }
     return result;
   }
@@ -1631,8 +2248,16 @@ export class GlinkStore {
   connectAccount(
     options: GlinkConnectPopupOptions = {},
   ): Promise<GlinkOAuthPopupResult> {
-    if (this.desktopMode && isDesktopCapableClient(this.client)) {
+    if (this.desktopMode && isDesktopClient(this.client)) {
       return this.connectAccountViaDesktop(this.client, options);
+    }
+
+    if (options.signal?.aborted) {
+      return Promise.resolve({
+        ok: false,
+        aborted: true,
+        error: "OAuth connect cancelled.",
+      });
     }
 
     if (typeof window === "undefined") {
@@ -1642,10 +2267,26 @@ export class GlinkStore {
       });
     }
 
+    const timeoutMs = options.timeoutMs ?? 5 * 60_000;
+    if (timeoutMs <= 0) {
+      return Promise.resolve({
+        ok: false,
+        timedOut: true,
+        error: "OAuth connect timed out.",
+      });
+    }
+    const deadline = Date.now() + timeoutMs;
+
     const width = options.width ?? 520;
     const height = options.height ?? 640;
-    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
-    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+    const left = Math.max(
+      0,
+      Math.round(window.screenX + (window.outerWidth - width) / 2),
+    );
+    const top = Math.max(
+      0,
+      Math.round(window.screenY + (window.outerHeight - height) / 2),
+    );
     const url = this.client.getAccountConnectUrl({ popup: true });
 
     const hasBroadcastChannel = typeof BroadcastChannel === "function";
@@ -1669,7 +2310,8 @@ export class GlinkStore {
       channel?.close();
       return Promise.resolve({
         ok: false,
-        error: err instanceof Error ? err.message : "Failed to open OAuth popup.",
+        error:
+          err instanceof Error ? err.message : "Failed to open OAuth popup.",
       });
     }
 
@@ -1683,16 +2325,14 @@ export class GlinkStore {
       });
     }
 
-    const timeoutMs = options.timeoutMs ?? 5 * 60_000;
-
     return new Promise<GlinkOAuthPopupResult>((resolve) => {
       let settled = false;
       let closedPoll: ReturnType<typeof setInterval> | null = null;
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-      const finish = (result: GlinkOAuthPopupResult, shouldRefresh: boolean) => {
-        if (settled) return;
-        settled = true;
+      const teardown = () => {
         window.removeEventListener("message", onMessage);
+        options.signal?.removeEventListener("abort", onAbort);
         if (channel) {
           channel.onmessage = null;
           try {
@@ -1705,21 +2345,59 @@ export class GlinkStore {
           clearInterval(closedPoll);
           closedPoll = null;
         }
-        clearTimeout(timeoutId);
-        if (shouldRefresh) {
-          void this.fetchStatus()
-            .catch(() => {})
-            .finally(() => resolve(result));
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        this.activeCleanups.delete(onDestroy);
+      };
+
+      const finish = (
+        result: GlinkOAuthPopupResult,
+        shouldRefresh: boolean,
+      ) => {
+        if (settled) return;
+        settled = true;
+        teardown();
+        if (shouldRefresh && !this.destroyed) {
+          void this.refreshStatusBounded(deadline, options.signal).finally(() =>
+            resolve(result),
+          );
         } else {
           resolve(result);
         }
+      };
+
+      const onAbort = () => {
+        if (popup) {
+          try {
+            popup.close();
+          } catch {
+            // Ignore cross-origin close restrictions
+          }
+        }
+        finish(
+          { ok: false, aborted: true, error: "OAuth connect cancelled." },
+          false,
+        );
+      };
+
+      const onDestroy = () => {
+        finish(
+          { ok: false, aborted: true, error: "OAuth connect cancelled." },
+          false,
+        );
       };
 
       const handlePayload = (data: unknown) => {
         if (!data || typeof data !== "object") {
           return;
         }
-        const payload = data as { type?: unknown; ok?: unknown; error?: unknown };
+        const payload = data as {
+          type?: unknown;
+          ok?: unknown;
+          error?: unknown;
+        };
         if (payload.type !== "glink:oauth") {
           return;
         }
@@ -1747,6 +2425,9 @@ export class GlinkStore {
         handlePayload(event.data);
       };
 
+      this.activeCleanups.add(onDestroy);
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+
       if (channel) {
         channel.onmessage = (event: MessageEvent) => {
           handlePayload(event.data);
@@ -1762,14 +2443,20 @@ export class GlinkStore {
         }, 400);
       }
 
-      const timeoutId = setTimeout(() => {
-        finish({ ok: false, error: "OAuth connect timed out." }, false);
+      timeoutId = setTimeout(() => {
+        finish(
+          { ok: false, timedOut: true, error: "OAuth connect timed out." },
+          false,
+        );
       }, timeoutMs);
     });
   }
 
   async disconnectAccount(): Promise<void> {
+    if (this.destroyed) return;
     await this.client.disconnectAccount();
+    if (this.destroyed) return;
+    this.statusMutationRev++;
     this.setSnapshot((prev) => ({
       ...prev,
       status: prev.status
@@ -1800,9 +2487,15 @@ export class GlinkStore {
       requestIds,
       dismissIds,
     });
+    if (this.destroyed) return res;
+    this.requestsMutationRev++;
+    this.statusMutationRev++;
+    const activeFilter = this.requestsStatusFilter;
     await Promise.allSettled([
       this.fetchStatus(),
-      this.snapshot.requestsLoaded ? this.fetchRequests() : Promise.resolve(),
+      this.snapshot.requestsLoaded
+        ? this.fetchRequests(activeFilter ? { status: activeFilter } : undefined)
+        : Promise.resolve(),
     ]);
     return res;
   }

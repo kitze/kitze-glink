@@ -260,6 +260,8 @@ interface GlinkOAuthPopupResult {
     ok: boolean;
     error?: string;
     closed?: boolean;
+    aborted?: boolean;
+    timedOut?: boolean;
     account?: GlinkAccountProfile;
 }
 interface GlinkDesktopAuthStartInput {
@@ -333,6 +335,7 @@ interface GlinkClientOptions {
 }
 interface GlinkUploadFileOptions {
     onProgress?: (progress: number) => void;
+    onProgressError?: (error: unknown) => void;
     emailProof?: string;
     signal?: AbortSignal;
 }
@@ -406,4 +409,4 @@ interface GlinkClient {
 }
 declare function createGlinkClient(options?: GlinkClientOptions): GlinkClient;
 
-export { type GlinkUploadedFile as $, type GlinkAccountProfile as A, type GlinkAttachment as B, type GlinkCategory as C, type GlinkChangelogChange as D, type GlinkChangelogEntry as E, type GlinkChangelogMedia as F, type GlinkEmbedOptions as G, type GlinkChangelogsResponse as H, type GlinkClaimableRequest as I, type GlinkCloseReopenResponse as J, type GlinkCommentAuthor as K, type GlinkDesktopAuthStartInput as L, type GlinkDesktopOAuthPollResponse as M, type GlinkDesktopOAuthStartResponse as N, type GlinkEmbedKind as O, type GlinkEmbedTheme as P, type GlinkEmbedUrlQuery as Q, type GlinkEmbedUrlResponse as R, type GlinkOkCountResponse as S, type GlinkOkResponse as T, type GlinkOwnerActivityKind as U, type GlinkRequestUnreadReason as V, type GlinkRequestsResponse as W, type GlinkThreadEvent as X, type GlinkTokenStorage as Y, type GlinkUploadFileOptions as Z, type GlinkUploadInitResponse as _, type GlinkVisibilityMode as a, createGlinkClient as a0, isGlinkImageMime as a1, isGlinkVideoMime as a2, validateGlinkUploadFile as a3, GlinkApiError as b, type GlinkStatus as c, type GlinkChangelog as d, type GlinkRequestListItem as e, type GlinkThread as f, type GlinkClient as g, type GlinkClientOptions as h, type GlinkListChangelogsOptions as i, type GlinkRequestStatusFilter as j, type GlinkCreateRequestInput as k, type GlinkCreatedRequest as l, type GlinkComment as m, type GlinkVerifyStart as n, type GlinkVerifyConfirm as o, type GlinkDesktopAuthConfirmInput as p, type GlinkDesktopAuthSession as q, type GlinkOAuthPopupResult as r, type GlinkClaimHandoff as s, type GlinkClaimPreview as t, type GlinkClaimConfirmResult as u, GLINK_ALLOWED_IMAGE_TYPES as v, GLINK_ALLOWED_UPLOAD_TYPES as w, GLINK_ALLOWED_VIDEO_TYPES as x, GLINK_MAX_IMAGE_BYTES as y, GLINK_MAX_VIDEO_BYTES as z };
+export { type GlinkVisibilityMode as $, type GlinkDesktopAuthStartInput as A, type GlinkDesktopOAuthPollResponse as B, type GlinkDesktopOAuthStartResponse as C, type GlinkEmbedKind as D, type GlinkEmbedOptions as E, type GlinkEmbedTheme as F, GLINK_ALLOWED_IMAGE_TYPES as G, type GlinkEmbedUrlQuery as H, type GlinkEmbedUrlResponse as I, type GlinkListChangelogsOptions as J, type GlinkOAuthPopupResult as K, type GlinkOkCountResponse as L, type GlinkOkResponse as M, type GlinkOwnerActivityKind as N, type GlinkRequestListItem as O, type GlinkRequestStatusFilter as P, type GlinkRequestUnreadReason as Q, type GlinkRequestsResponse as R, type GlinkStatus as S, type GlinkThread as T, type GlinkThreadEvent as U, type GlinkTokenStorage as V, type GlinkUploadFileOptions as W, type GlinkUploadInitResponse as X, type GlinkUploadedFile as Y, type GlinkVerifyConfirm as Z, type GlinkVerifyStart as _, GLINK_ALLOWED_UPLOAD_TYPES as a, createGlinkClient as a0, isGlinkImageMime as a1, isGlinkVideoMime as a2, validateGlinkUploadFile as a3, GLINK_ALLOWED_VIDEO_TYPES as b, GLINK_MAX_IMAGE_BYTES as c, GLINK_MAX_VIDEO_BYTES as d, type GlinkAccountProfile as e, GlinkApiError as f, type GlinkAttachment as g, type GlinkCategory as h, type GlinkChangelog as i, type GlinkChangelogChange as j, type GlinkChangelogEntry as k, type GlinkChangelogMedia as l, type GlinkChangelogsResponse as m, type GlinkClaimConfirmResult as n, type GlinkClaimHandoff as o, type GlinkClaimPreview as p, type GlinkClaimableRequest as q, type GlinkClient as r, type GlinkClientOptions as s, type GlinkCloseReopenResponse as t, type GlinkComment as u, type GlinkCommentAuthor as v, type GlinkCreateRequestInput as w, type GlinkCreatedRequest as x, type GlinkDesktopAuthConfirmInput as y, type GlinkDesktopAuthSession as z };

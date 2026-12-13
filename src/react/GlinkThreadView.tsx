@@ -1,5 +1,7 @@
 import {
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ClipboardEvent,
   type FormEvent,
@@ -78,7 +80,11 @@ function AttachmentGrid({
   );
 }
 
-export function GlinkThreadView({
+export function GlinkThreadView(props: GlinkThreadViewProps) {
+  return <GlinkThreadViewInner key={props.requestId} {...props} />;
+}
+
+function GlinkThreadViewInner({
   requestId,
   onBack,
   className,
@@ -108,6 +114,14 @@ export function GlinkThreadView({
   const [replyText, setReplyText] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [togglingState, setTogglingState] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const timeline = useMemo(() => {
     if (!thread) return [];
@@ -178,9 +192,11 @@ export function GlinkThreadView({
         text: trimmed,
         imageIds: readyImageIds.length > 0 ? readyImageIds : undefined,
       });
+      if (!mountedRef.current) return;
       setReplyText("");
       clearUploads();
     } catch (err) {
+      if (!mountedRef.current) return;
       setActionError(err instanceof Error ? err.message : "Failed to send reply.");
     }
   };
@@ -208,9 +224,15 @@ export function GlinkThreadView({
         await close();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to update request.");
+      if (mountedRef.current) {
+        setActionError(
+          err instanceof Error ? err.message : "Failed to update request.",
+        );
+      }
     } finally {
-      setTogglingState(false);
+      if (mountedRef.current) {
+        setTogglingState(false);
+      }
     }
   };
 
@@ -224,7 +246,11 @@ export function GlinkThreadView({
         await markUnread();
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to update read state.");
+      if (mountedRef.current) {
+        setActionError(
+          err instanceof Error ? err.message : "Failed to update read state.",
+        );
+      }
     }
   };
 

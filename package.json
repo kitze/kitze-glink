@@ -1,9 +1,9 @@
 {
   "name": "@kitze/glink",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Zero-dependency TypeScript core client, observable store, and React 19 UI kit for Glink changelogs, Spotlight bug reporting, media attachments, OAuth 2.0 + PKCE account linking, 2-way claim handshakes, and themed embeds.",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["**/*.css"],
   "license": "MIT",
   "author": "Kitze <kristijan.mkd@gmail.com> (https://kitze.io)",
   "homepage": "https://github.com/kitze/kitze-glink#readme",
@@ -70,7 +70,7 @@
     }
   },
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsup && node -e \"require('fs').copyFileSync('src/styles.css', 'dist/styles.css')\"",
+    "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsup && node -e \"const fs=require('fs');fs.copyFileSync('src/styles.css','dist/styles.css');for(const f of ['dist/index.js','dist/react.js']){const c=fs.readFileSync(f,'utf8');if(!c.startsWith('\\\"use client\\\";')){fs.writeFileSync(f,'\\\"use client\\\";\\n'+c,'utf8');const m=f+'.map';if(fs.existsSync(m)){const d=JSON.parse(fs.readFileSync(m,'utf8'));if(typeof d.mappings==='string'){d.mappings=';'+d.mappings;fs.writeFileSync(m,JSON.stringify(d),'utf8');}}}}\"",
     "prepare": "node -e \"if (!require('fs').existsSync('dist/index.js')) require('child_process').execSync('npm run build', { stdio: 'inherit' })\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

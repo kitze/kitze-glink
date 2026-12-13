@@ -11,6 +11,7 @@ export {
   type GlinkProviderProps,
   type GlinkThemeMode,
   type GlinkUploadItem,
+  type UseGlinkUploadOptions,
 } from "./react/context.js";
 
 export {

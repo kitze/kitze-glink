@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isGlinkVideoMime } from "../core/client.js";
 import { isAllowedRemoteUrl, isSafeMediaOrLinkUrl } from "../core/embed.js";
 import {
@@ -66,6 +66,7 @@ export function GlinkNotificationBell({
   popoverClassName,
 }: GlinkNotificationBellProps) {
   const {
+    store,
     theme: providerTheme,
     autoFetch,
     desktopMode,
@@ -82,6 +83,9 @@ export function GlinkNotificationBell({
   const {
     changelogs,
     loaded: changelogsLoaded,
+    channel,
+    app,
+    visibilityMode,
     loading: changelogsLoading,
     error: changelogsError,
     refresh: refreshChangelogs,
@@ -113,10 +117,13 @@ export function GlinkNotificationBell({
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isOpen = controlledOpen ?? uncontrolledOpen;
-  const setOpen = (next: boolean) => {
-    if (controlledOpen === undefined) setUncontrolledOpen(next);
-    onOpenChange?.(next);
-  };
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (controlledOpen === undefined) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    },
+    [controlledOpen, onOpenChange],
+  );
 
   const [uncontrolledTab, setUncontrolledTab] =
     useState<GlinkBellTab>(defaultTab);
@@ -140,6 +147,7 @@ export function GlinkNotificationBell({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const seenSentOnOpenRef = useRef(false);
+  const statusAttemptedOnOpenRef = useRef(false);
 
   const isDisabled = Boolean(status && !status.enabled);
   const showDesktopAuth = desktopMode && needsDesktopAuth;
@@ -175,50 +183,53 @@ export function GlinkNotificationBell({
       document.removeEventListener("mousedown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, internalReportOpen, claimOpen]);
+  }, [isOpen, isDisabled, internalReportOpen, claimOpen, setOpen]);
 
-  // Reset seen-sent guard, open thread view, and footer errors when closed
+  // Reset seen-sent guard, status retry guard, open thread view, and footer errors when closed or store/scope changes
   useEffect(() => {
     if (!isOpen) {
       seenSentOnOpenRef.current = false;
+      statusAttemptedOnOpenRef.current = false;
       setSelectedRequestId(null);
       setAccountError(null);
     }
   }, [isOpen]);
 
-  // Fetch data and mark changelogs SEEN only (never READ!) when viewing What's new.
-  // Wait for status to confirm `enabled` before firing /changelogs, /requests, or seen mutations.
+  useEffect(() => {
+    seenSentOnOpenRef.current = false;
+    statusAttemptedOnOpenRef.current = false;
+  }, [store, channel, app, visibilityMode]);
+
+  // Fetch status and active pane data when open.
+  // Wait for status to confirm `enabled` before firing /changelogs or /requests.
   useEffect(() => {
     if (!isOpen || isDisabled) return;
 
     if (!status) {
-      if (!autoFetch && !statusLoading && !statusError) {
+      if (
+        !statusLoading &&
+        !statusAttemptedOnOpenRef.current &&
+        (!autoFetch || statusError)
+      ) {
+        statusAttemptedOnOpenRef.current = true;
         void refreshStatus().catch(() => {});
       }
       return;
     }
 
-    if (tab === "changelogs") {
-      if (!changelogsLoaded) {
-        void refreshChangelogs()
-          .then((items) => {
-            if (!seenSentOnOpenRef.current) {
-              seenSentOnOpenRef.current = true;
-              const unseenIds = items.filter((c) => !c.seen).map((c) => c.id);
-              if (unseenIds.length > 0) {
-                void markChangelogsSeen(unseenIds).catch(() => {});
-              }
-            }
-          })
-          .catch(() => {});
-      } else if (!seenSentOnOpenRef.current) {
-        seenSentOnOpenRef.current = true;
-        const unseenIds = changelogs.filter((c) => !c.seen).map((c) => c.id);
-        if (unseenIds.length > 0) {
-          void markChangelogsSeen(unseenIds).catch(() => {});
-        }
-      }
-    } else if (tab === "requests" && !requestsLoaded) {
+    if (
+      tab === "changelogs" &&
+      !changelogsLoaded &&
+      !changelogsLoading &&
+      !changelogsError
+    ) {
+      void refreshChangelogs().catch(() => {});
+    } else if (
+      tab === "requests" &&
+      !requestsLoaded &&
+      !requestsLoading &&
+      !requestsError
+    ) {
       void refreshRequests().catch(() => {});
     }
   }, [
@@ -231,11 +242,42 @@ export function GlinkNotificationBell({
     refreshStatus,
     tab,
     changelogsLoaded,
+    changelogsLoading,
+    changelogsError,
     requestsLoaded,
-    changelogs,
+    requestsLoading,
+    requestsError,
     refreshChangelogs,
-    markChangelogsSeen,
     refreshRequests,
+  ]);
+
+  // Mark changelogs SEEN only (never READ!) strictly while the changelogs pane is actively visible and loaded
+  useEffect(() => {
+    if (
+      !isOpen ||
+      isDisabled ||
+      showDesktopAuth ||
+      !status ||
+      tab !== "changelogs" ||
+      !changelogsLoaded ||
+      seenSentOnOpenRef.current
+    ) {
+      return;
+    }
+    seenSentOnOpenRef.current = true;
+    const unseenIds = changelogs.filter((c) => !c.seen).map((c) => c.id);
+    if (unseenIds.length > 0) {
+      void markChangelogsSeen(unseenIds).catch(() => {});
+    }
+  }, [
+    isOpen,
+    isDisabled,
+    showDesktopAuth,
+    status,
+    tab,
+    changelogsLoaded,
+    changelogs,
+    markChangelogsSeen,
   ]);
 
   const handleOpenReport = () => {
@@ -396,6 +438,21 @@ export function GlinkNotificationBell({
                   }}
                 />
               </div>
+            ) : !status && statusError ? (
+              <div className="glink-empty">
+                <div className="glink-alert glink-alert-error" role="alert">
+                  {statusError.message}
+                </div>
+                <button
+                  type="button"
+                  className="glink-btn glink-btn-secondary glink-btn-xs"
+                  onClick={() => void refreshStatus().catch(() => {})}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : !status ? (
+              <div className="glink-empty">Loading…</div>
             ) : tab === "changelogs" ? (
               <div className="glink-changelog-pane">
                 {unreadChangelogs > 0 && (

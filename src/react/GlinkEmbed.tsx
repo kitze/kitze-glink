@@ -55,7 +55,18 @@ export interface GlinkEmbedProps {
   title?: string;
   minHeight?: number;
   maxHeight?: number;
+  /**
+   * Listen for strict origin-verified `glink:resize` messages from the iframe.
+   * Note: the default sandbox omits `allow-same-origin` for isolation, which gives
+   * browsers an opaque origin (`"null"`). Cross-origin consumers requiring browser
+   * postMessage auto-resize can pass `sandbox="allow-scripts allow-forms allow-popups allow-same-origin"`.
+   * @default true
+   */
   autoResize?: boolean;
+  /**
+   * iframe `sandbox` attribute. Defaults to `"allow-scripts allow-forms allow-popups"`
+   * (without `allow-same-origin` to prevent sandbox escape on same-origin hosts).
+   */
   sandbox?: string;
   className?: string;
   style?: CSSProperties;
@@ -147,7 +158,14 @@ export function GlinkEmbed({
 
   const directResult = useMemo<{ url: string | null; error: Error | null }>(() => {
     if (authenticated) return { url: null, error: null };
-    if (!username || !projectSlug) return { url: null, error: null };
+    if (!username?.trim() || !projectSlug?.trim()) {
+      return {
+        url: null,
+        error: new Error(
+          "<GlinkEmbed /> requires both `username` and `projectSlug` when `authenticated` is false.",
+        ),
+      };
+    }
     try {
       const url = buildGlinkEmbedUrl({
         baseUrl,

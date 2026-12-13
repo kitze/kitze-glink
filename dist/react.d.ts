@@ -1,2 +1,292 @@
-export { C as CreateGlinkSpotlightCommandsOptions, s as GlinkAttachmentPicker, t as GlinkAttachmentPickerProps, u as GlinkBellTab, E as GlinkClaimModal, F as GlinkClaimModalProps, R as GlinkDiagnosticsProvider, S as GlinkEmbed, U as GlinkEmbedProps, $ as GlinkNotificationBell, a0 as GlinkNotificationBellProps, a3 as GlinkProvider, a4 as GlinkProviderProps, a5 as GlinkReportDialog, a6 as GlinkReportDialogProps, ac as GlinkSpotlightCommandItem, ag as GlinkThemeMode, aj as GlinkThreadView, ak as GlinkThreadViewProps, an as GlinkUploadItem, ar as createGlinkSpotlightCommands, av as useGlink, aw as useGlinkAccount, ax as useGlinkBell, ay as useGlinkChangelogs, az as useGlinkRequests, aA as useGlinkStatus, aB as useGlinkThread, aC as useGlinkUpload } from './react-Dpj7Cid_.js';
-import 'react';
+import { s as GlinkClientOptions, r as GlinkClient, $ as GlinkVisibilityMode, e as GlinkAccountProfile, K as GlinkOAuthPopupResult, _ as GlinkVerifyStart, Z as GlinkVerifyConfirm, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, o as GlinkClaimHandoff, p as GlinkClaimPreview, n as GlinkClaimConfirmResult, S as GlinkStatus, i as GlinkChangelog, f as GlinkApiError, J as GlinkListChangelogsOptions, O as GlinkRequestListItem, P as GlinkRequestStatusFilter, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, T as GlinkThread, u as GlinkComment, Y as GlinkUploadedFile, D as GlinkEmbedKind, F as GlinkEmbedTheme } from './client-5aTdde10.js';
+import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-bGz3lItS.js';
+import * as react from 'react';
+import { ReactNode, CSSProperties } from 'react';
+
+type GlinkThemeMode = "light" | "dark" | "auto";
+interface GlinkProviderProps extends GlinkClientOptions {
+    /** Optional external store instance (takes precedence over client/baseUrl/fetchImpl). */
+    store?: GlinkStore;
+    /** Optional pre-configured client instance (e.g. from `createDesktopGlinkClient`). */
+    client?: GlinkClient;
+    /** Explicitly enable/disable desktop mode. Auto-detected when using `createDesktopGlinkClient`. */
+    desktopMode?: boolean;
+    /** Optional external URL opener (e.g. Electron `shell.openExternal`). */
+    openExternalUrl?: (url: string) => Promise<void> | void;
+    /** Polling interval in ms. Set 0 to disable. @default 60000 */
+    pollIntervalMs?: number;
+    /** Refresh status on window focus / visibility change. @default true */
+    refreshOnFocus?: boolean;
+    /** Automatically fetch status and start polling on mount. @default true */
+    autoFetch?: boolean;
+    /** Default visual theme applied to Glink components. @default "auto" */
+    theme?: GlinkThemeMode;
+    /** Optional release channel slug scoped on changelog queries and widget embeds. */
+    channel?: string;
+    /** Optional product/app slug scoped on changelog queries and widget embeds. */
+    app?: string;
+    /** Optional release channel visibility mode (`cumulative` | `exact`). */
+    visibilityMode?: GlinkVisibilityMode;
+    children: ReactNode;
+}
+declare function GlinkProvider({ store: externalStore, client, desktopMode, openExternalUrl, baseUrl, fetchImpl, credentials, headers, getHeaders, pollIntervalMs, refreshOnFocus, autoFetch, theme, channel, app, visibilityMode, children, }: GlinkProviderProps): react.JSX.Element;
+declare function useGlink(): {
+    store: GlinkStore;
+    client: GlinkClient;
+    snapshot: GlinkSnapshot;
+    theme: GlinkThemeMode;
+    autoFetch: boolean;
+    desktopMode: boolean;
+    openExternalUrl?: (url: string) => Promise<void> | void;
+};
+declare function useGlinkStatus(): {
+    status: GlinkStatus | null;
+    loading: boolean;
+    error: GlinkApiError | null;
+    refresh: () => Promise<GlinkStatus>;
+};
+declare function useGlinkBell(): {
+    totalUnread: number;
+    unreadChangelogs: number;
+    unseenChangelogs: number;
+    unreadRequests: number;
+    badgeText: string | null;
+    refresh: () => Promise<GlinkStatus>;
+};
+declare function useGlinkChangelogs(): {
+    changelogs: GlinkChangelog[];
+    loaded: boolean;
+    channel: string | null;
+    app: string | null;
+    visibilityMode: GlinkVisibilityMode | null;
+    unseenCount: number;
+    unreadCount: number;
+    loading: boolean;
+    error: GlinkApiError | null;
+    refresh: (options?: number | GlinkListChangelogsOptions) => Promise<GlinkChangelog[]>;
+    setChannel: (channel: string | null | undefined) => void;
+    markSeen: (ids?: string[]) => Promise<void>;
+    markRead: (ids?: string[]) => Promise<void>;
+    markUnread: (ids: string[]) => Promise<void>;
+    markAllRead: () => Promise<void>;
+};
+declare function useGlinkRequests(): {
+    requests: GlinkRequestListItem[];
+    loaded: boolean;
+    unreadCount: number;
+    loading: boolean;
+    submitting: boolean;
+    error: GlinkApiError | null;
+    refresh: (status?: GlinkRequestStatusFilter) => Promise<GlinkRequestListItem[]>;
+    createRequest: (input: GlinkCreateRequestInput) => Promise<GlinkCreatedRequest>;
+    markRead: (id: string) => Promise<void>;
+    markUnread: (id: string) => Promise<void>;
+    closeRequest: (id: string) => Promise<void>;
+    reopenRequest: (id: string) => Promise<void>;
+};
+declare function useGlinkThread(id: string | null): {
+    thread: GlinkThread | null;
+    loading: boolean;
+    submitting: boolean;
+    error: GlinkApiError | null;
+    refresh: () => Promise<GlinkThread> | Promise<null>;
+    addComment: (input: {
+        text: string;
+        imageIds?: string[];
+    }) => Promise<GlinkComment>;
+    close: () => Promise<void>;
+    reopen: () => Promise<void>;
+    markRead: () => Promise<void>;
+    markUnread: () => Promise<void>;
+};
+interface GlinkUploadItem {
+    localId: string;
+    fileName: string;
+    fileType: string;
+    fileSize: number;
+    previewUrl: string | null;
+    status: "queued" | "uploading" | "ready" | "error";
+    progress: number;
+    imageId?: string;
+    publicUrl?: string;
+    error?: string;
+}
+interface UseGlinkUploadOptions {
+    /** Maximum number of concurrent file uploads. @default 3 */
+    maxConcurrent?: number;
+}
+declare function useGlinkUpload(options?: UseGlinkUploadOptions): {
+    uploads: GlinkUploadItem[];
+    uploading: boolean;
+    readyImageIds: string[];
+    error: string | null;
+    uploadFiles: (files: FileList | File[], emailProof?: string) => Promise<GlinkUploadedFile[]>;
+    removeUpload: (localId: string) => void;
+    clearUploads: () => void;
+};
+declare function useGlinkAccount(): {
+    glinkAccount: GlinkAccountProfile | null;
+    reportingEmail: string | null;
+    emailVerified: boolean;
+    canReport: boolean;
+    emailProof: string | null;
+    emailProofExpiresAt: number | null;
+    desktopMode: boolean;
+    needsDesktopAuth: boolean;
+    hasDesktopSession: boolean;
+    checkEmailProofExpiry: () => boolean;
+    connect: (options?: GlinkConnectPopupOptions) => Promise<GlinkOAuthPopupResult>;
+    disconnect: () => Promise<void>;
+    startVerify: () => Promise<GlinkVerifyStart>;
+    confirmVerify: (challengeId: string, code: string) => Promise<GlinkVerifyConfirm>;
+    startDesktopAuth: (email: string, deviceName?: string) => Promise<GlinkVerifyStart>;
+    confirmDesktopAuth: (input: GlinkDesktopAuthConfirmInput) => Promise<GlinkDesktopAuthSession>;
+    signOutDesktop: () => Promise<void>;
+    startClaimHandoff: () => Promise<GlinkClaimHandoff>;
+    previewClaim: (token: string) => Promise<GlinkClaimPreview>;
+    confirmClaim: (token: string, requestIds: string[], dismissIds?: string[]) => Promise<GlinkClaimConfirmResult>;
+};
+
+type GlinkDiagnosticsProvider = () => Promise<string | null> | string | null;
+interface GlinkReportDialogProps {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    defaultCategory?: "bug" | "feature" | "improvement" | (string & {});
+    collectMeta?: () => Record<string, unknown>;
+    /**
+     * Optional async diagnostics collector. Runs strictly asynchronously on submit
+     * only when the user opts in via the "Include diagnostics" checkbox. Never touches
+     * the system clipboard or blocks dialog open.
+     */
+    diagnosticsProvider?: GlinkDiagnosticsProvider;
+    /** Maximum ms to wait for `diagnosticsProvider` before submitting without diagnostics. @default 5000 */
+    diagnosticsTimeoutMs?: number;
+    /** Initial checked state for the "Include diagnostics" checkbox. @default false */
+    defaultIncludeDiagnostics?: boolean;
+    onSubmitted?: (created: GlinkCreatedRequest) => void;
+    theme?: GlinkThemeMode;
+    className?: string;
+}
+declare function GlinkReportDialog({ open, onOpenChange, defaultCategory, collectMeta, diagnosticsProvider, diagnosticsTimeoutMs, defaultIncludeDiagnostics, onSubmitted, theme: themeProp, className, }: GlinkReportDialogProps): react.JSX.Element | null;
+
+type GlinkBellTab = "changelogs" | "requests";
+interface GlinkNotificationBellProps {
+    defaultOpen?: boolean;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    defaultTab?: GlinkBellTab;
+    activeTab?: GlinkBellTab;
+    onTabChange?: (tab: GlinkBellTab) => void;
+    onOpenReport?: (category?: string) => void;
+    collectMeta?: () => Record<string, unknown>;
+    diagnosticsProvider?: GlinkDiagnosticsProvider;
+    defaultIncludeDiagnostics?: boolean;
+    align?: "left" | "right";
+    theme?: GlinkThemeMode;
+    className?: string;
+    buttonClassName?: string;
+    popoverClassName?: string;
+}
+declare function GlinkNotificationBell({ defaultOpen, open: controlledOpen, onOpenChange, defaultTab, activeTab: controlledTab, onTabChange, onOpenReport, collectMeta, diagnosticsProvider, defaultIncludeDiagnostics, align, theme: themeProp, className, buttonClassName, popoverClassName, }: GlinkNotificationBellProps): react.JSX.Element | null;
+
+interface GlinkThreadViewProps {
+    requestId: string;
+    onBack?: () => void;
+    className?: string;
+}
+declare function GlinkThreadView(props: GlinkThreadViewProps): react.JSX.Element;
+
+interface GlinkAttachmentPickerProps {
+    uploads: GlinkUploadItem[];
+    onAddFiles: (files: FileList | File[]) => void;
+    onRemove: (localId: string) => void;
+    disabled?: boolean;
+    compact?: boolean;
+    className?: string;
+}
+declare function GlinkAttachmentPicker({ uploads, onAddFiles, onRemove, disabled, compact, className, }: GlinkAttachmentPickerProps): react.JSX.Element;
+
+interface GlinkClaimModalProps {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    initialHandoff?: GlinkClaimHandoff | null;
+    theme?: GlinkThemeMode;
+    className?: string;
+    onCompleted?: (result: GlinkClaimConfirmResult) => void;
+}
+declare function GlinkClaimModal(props: GlinkClaimModalProps): react.JSX.Element | null;
+
+interface GlinkEmbedProps {
+    kind: GlinkEmbedKind;
+    /** Glink username (required when `authenticated` is false). */
+    username?: string;
+    /** Glink project slug (required when `authenticated` is false). */
+    projectSlug?: string;
+    /** Glink server origin. @default "https://glink.so" */
+    baseUrl?: string;
+    slug?: string;
+    versionFrom?: string;
+    versionTo?: string;
+    theme?: GlinkEmbedTheme;
+    backgroundColor?: string;
+    token?: string;
+    activationId?: string;
+    /** Optional release channel slug (used on `widget` embeds). */
+    channel?: string;
+    /** Optional product/app slug scope (used on `widget` embeds). */
+    app?: string;
+    /** Optional release channel visibility mode (`cumulative` | `exact`, used on `widget` embeds). */
+    mode?: GlinkVisibilityMode;
+    /** Optional channel switcher toggle (`true` | `false`, used on `widget` embeds). */
+    switcher?: boolean;
+    /**
+     * When true, asks the host app BFF (`GET /api/glink/embed-url`) to build
+     * the themed embed URL and optionally mint a short-lived reporter session token.
+     */
+    authenticated?: boolean;
+    title?: string;
+    minHeight?: number;
+    maxHeight?: number;
+    /**
+     * Listen for strict origin-verified `glink:resize` messages from the iframe.
+     * Note: the default sandbox omits `allow-same-origin` for isolation, which gives
+     * browsers an opaque origin (`"null"`). Cross-origin consumers requiring browser
+     * postMessage auto-resize can pass `sandbox="allow-scripts allow-forms allow-popups allow-same-origin"`.
+     * @default true
+     */
+    autoResize?: boolean;
+    /**
+     * iframe `sandbox` attribute. Defaults to `"allow-scripts allow-forms allow-popups"`
+     * (without `allow-same-origin` to prevent sandbox escape on same-origin hosts).
+     */
+    sandbox?: string;
+    className?: string;
+    style?: CSSProperties;
+    onResize?: (height: number) => void;
+    onLoad?: () => void;
+    onError?: (error: Error) => void;
+}
+declare function GlinkEmbed({ kind, username, projectSlug, baseUrl, slug, versionFrom, versionTo, theme, backgroundColor, token, activationId, channel: channelProp, app: appProp, mode: modeProp, switcher, authenticated, title, minHeight, maxHeight, autoResize, sandbox, className, style, onResize, onLoad, onError, }: GlinkEmbedProps): react.JSX.Element;
+
+interface GlinkSpotlightCommandItem {
+    readonly id: string;
+    readonly label: string;
+    readonly keywords?: readonly string[];
+    readonly badge?: string;
+    readonly onSelect: () => void;
+    readonly meta?: Readonly<Record<string, unknown>>;
+}
+interface CreateGlinkSpotlightCommandsOptions {
+    onOpenReport?: (category?: "bug" | "feature" | "improvement" | string) => void;
+    onOpenChangelog?: () => void;
+    onOpenRequests?: () => void;
+    unreadChangelogs?: number;
+    unreadRequests?: number;
+}
+/**
+ * Returns a ready-to-drop command array structurally compatible with
+ * `@kitze/command-palette`'s `CommandItem[]`.
+ */
+declare function createGlinkSpotlightCommands(options: CreateGlinkSpotlightCommandsOptions): GlinkSpotlightCommandItem[];
+
+export { type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkClaimModal, type GlinkClaimModalProps, type GlinkDiagnosticsProvider, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, type GlinkUploadItem, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };

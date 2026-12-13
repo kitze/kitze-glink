@@ -37,6 +37,7 @@ interface GlinkContextValue {
 }
 
 const GlinkContext = createContext<GlinkContextValue | null>(null);
+const pendingDestroyStores = new WeakSet<GlinkStore>();
 
 export interface GlinkProviderProps extends GlinkClientOptions {
   /** Optional external store instance (takes precedence over client/baseUrl/fetchImpl). */
@@ -83,13 +84,12 @@ export function GlinkProvider({
   visibilityMode,
   children,
 }: GlinkProviderProps) {
-  const internalStoreRef = useRef<GlinkStore | null>(null);
   const scopeRef = useRef({ channel, app, visibilityMode });
   scopeRef.current = { channel, app, visibilityMode };
 
-  const store = useMemo(() => {
+  const { store, isInternal } = useMemo(() => {
     if (externalStore) {
-      return externalStore;
+      return { store: externalStore, isInternal: false };
     }
     const opts: GlinkStoreOptions = {
       client,
@@ -106,9 +106,7 @@ export function GlinkProvider({
       app: scopeRef.current.app,
       visibilityMode: scopeRef.current.visibilityMode,
     };
-    const created = new GlinkStore(opts);
-    internalStoreRef.current = created;
-    return created;
+    return { store: new GlinkStore(opts), isInternal: true };
   }, [
     externalStore,
     client,
@@ -141,18 +139,30 @@ export function GlinkProvider({
     }
   }, [store, externalStore, visibilityMode]);
 
+  // Own internal store disposal independently of polling/autoFetch and safely under StrictMode
   useEffect(() => {
-    if (autoFetch) {
-      void store.fetchStatus().catch(() => {});
-      store.startPolling(pollIntervalMs);
-    }
+    if (!isInternal) return;
+    pendingDestroyStores.delete(store);
     return () => {
-      store.stopPolling();
-      if (!externalStore && internalStoreRef.current === store) {
-        store.destroy();
-      }
+      pendingDestroyStores.add(store);
+      queueMicrotask(() => {
+        if (pendingDestroyStores.has(store)) {
+          pendingDestroyStores.delete(store);
+          store.destroy();
+        }
+      });
     };
-  }, [store, autoFetch, pollIntervalMs, externalStore]);
+  }, [store, isInternal]);
+
+  // Manage polling strictly via a ref-counted lease when autoFetch is enabled
+  useEffect(() => {
+    if (!autoFetch) return;
+    void store.fetchStatus().catch(() => {});
+    const releasePolling = store.acquirePolling(pollIntervalMs);
+    return () => {
+      releasePolling();
+    };
+  }, [store, autoFetch, pollIntervalMs]);
 
   const value = useMemo<GlinkContextValue>(
     () => ({ store, theme, autoFetch }),
@@ -390,21 +400,66 @@ export interface GlinkUploadItem {
   fileType: string;
   fileSize: number;
   previewUrl: string | null;
-  status: "uploading" | "ready" | "error";
+  status: "queued" | "uploading" | "ready" | "error";
   progress: number;
   imageId?: string;
   publicUrl?: string;
   error?: string;
 }
 
-export function useGlinkUpload() {
-  const { store, snapshot } = useGlink();
+export interface UseGlinkUploadOptions {
+  /** Maximum number of concurrent file uploads. @default 3 */
+  maxConcurrent?: number;
+}
+
+interface QueuedUploadTask {
+  localId: string;
+  run: () => void;
+  cancel: () => void;
+}
+
+const DEFAULT_UPLOAD_CONCURRENCY = 3;
+
+export function useGlinkUpload(options?: UseGlinkUploadOptions) {
+  const { store } = useGlink();
+  const maxConcurrent = Math.max(
+    1,
+    Math.floor(options?.maxConcurrent ?? DEFAULT_UPLOAD_CONCURRENCY),
+  );
   const [uploads, setUploads] = useState<GlinkUploadItem[]>([]);
-  const [error, setError] = useState<string | null>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
+  const activeUploadIdsRef = useRef<Set<string>>(new Set());
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const inFlightCountRef = useRef(0);
+  const pendingQueueRef = useRef<QueuedUploadTask[]>([]);
+  const uploadSeqRef = useRef(0);
+
+  const pumpQueue = useCallback(() => {
+    while (
+      inFlightCountRef.current < maxConcurrent &&
+      pendingQueueRef.current.length > 0
+    ) {
+      const next = pendingQueueRef.current.shift()!;
+      if (!activeUploadIdsRef.current.has(next.localId)) {
+        next.cancel();
+        continue;
+      }
+      inFlightCountRef.current++;
+      next.run();
+    }
+  }, [maxConcurrent]);
 
   useEffect(() => {
     return () => {
+      activeUploadIdsRef.current.clear();
+      for (const task of pendingQueueRef.current) {
+        task.cancel();
+      }
+      pendingQueueRef.current = [];
+      for (const controller of abortControllersRef.current.values()) {
+        controller.abort();
+      }
+      abortControllersRef.current.clear();
       for (const url of previewUrlsRef.current) {
         try {
           URL.revokeObjectURL(url);
@@ -420,103 +475,194 @@ export function useGlinkUpload() {
     async (files: FileList | File[], emailProof?: string) => {
       const list = Array.from(files);
       if (list.length === 0) return [];
-      setError(null);
 
       const proof = emailProof ?? store.getValidEmailProof() ?? undefined;
 
-      const results = await Promise.all(
-        list.map(async (file) => {
-          const localId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          let previewUrl: string | null = null;
-          if (
-            typeof URL !== "undefined" &&
-            typeof URL.createObjectURL === "function" &&
-            isGlinkImageMime(file.type)
-          ) {
-            previewUrl = URL.createObjectURL(file);
-            previewUrlsRef.current.add(previewUrl);
-          }
+      const entries = list.map((file) => {
+        const localId = `up-${Date.now()}-${++uploadSeqRef.current}-${Math.random().toString(36).slice(2, 6)}`;
+        activeUploadIdsRef.current.add(localId);
+        return { localId, file };
+      });
 
-          setUploads((prev) => [
-            ...prev,
-            {
-              localId,
-              fileName: file.name || "attachment",
-              fileType: file.type,
-              fileSize: file.size,
-              previewUrl,
-              status: "uploading",
-              progress: 0,
-            },
-          ]);
+      setUploads((prev) => [
+        ...prev,
+        ...entries.map(({ localId, file }) => ({
+          localId,
+          fileName: file.name || "attachment",
+          fileType: file.type,
+          fileSize: file.size,
+          previewUrl: null,
+          status: "queued" as const,
+          progress: 0,
+        })),
+      ]);
 
-          try {
-            const uploaded = await store.client.uploadFile(file, {
-              emailProof: proof,
-              onProgress: (progress) => {
-                setUploads((prev) =>
-                  prev.map((item) =>
-                    item.localId === localId ? { ...item, progress } : item,
-                  ),
+      const promises = entries.map(
+        ({ localId, file }) =>
+          new Promise<
+            Awaited<ReturnType<GlinkClient["uploadFile"]>> | null
+          >((resolve) => {
+            const finishNull = () => resolve(null);
+
+            const run = () => {
+              if (!activeUploadIdsRef.current.has(localId)) {
+                inFlightCountRef.current = Math.max(
+                  0,
+                  inFlightCountRef.current - 1,
                 );
-              },
-            });
+                resolve(null);
+                pumpQueue();
+                return;
+              }
 
-            setUploads((prev) =>
-              prev.map((item) =>
-                item.localId === localId
-                  ? {
-                      ...item,
-                      status: "ready",
-                      progress: 1,
-                      imageId: uploaded.imageId,
-                      publicUrl: uploaded.publicUrl,
-                    }
-                  : item,
-              ),
-            );
-            return uploaded;
-          } catch (err) {
-            const message =
-              err instanceof Error ? err.message : "Upload failed.";
-            setError(message);
-            setUploads((prev) =>
-              prev.map((item) =>
-                item.localId === localId
-                  ? {
-                      ...item,
-                      status: "error",
-                      error: message,
-                    }
-                  : item,
-              ),
-            );
-            return null;
-          }
-        }),
+              let previewUrl: string | null = null;
+              if (
+                typeof URL !== "undefined" &&
+                typeof URL.createObjectURL === "function" &&
+                isGlinkImageMime(file.type)
+              ) {
+                previewUrl = URL.createObjectURL(file);
+                previewUrlsRef.current.add(previewUrl);
+              }
+
+              const controller = new AbortController();
+              abortControllersRef.current.set(localId, controller);
+
+              setUploads((prev) =>
+                prev.map((item) =>
+                  item.localId === localId
+                    ? { ...item, status: "uploading", previewUrl }
+                    : item,
+                ),
+              );
+
+              void store.client
+                .uploadFile(file, {
+                  emailProof: proof,
+                  signal: controller.signal,
+                  onProgress: (progress) => {
+                    if (!activeUploadIdsRef.current.has(localId)) return;
+                    setUploads((prev) =>
+                      prev.map((item) =>
+                        item.localId === localId
+                          ? item.progress === progress
+                            ? item
+                            : { ...item, progress }
+                          : item,
+                      ),
+                    );
+                  },
+                })
+                .then((uploaded) => {
+                  if (!activeUploadIdsRef.current.has(localId)) {
+                    resolve(null);
+                    return;
+                  }
+                  setUploads((prev) =>
+                    prev.map((item) =>
+                      item.localId === localId
+                        ? {
+                            ...item,
+                            status: "ready",
+                            progress: 1,
+                            imageId: uploaded.imageId,
+                            publicUrl: uploaded.publicUrl,
+                          }
+                        : item,
+                    ),
+                  );
+                  resolve(uploaded);
+                })
+                .catch((err) => {
+                  if (!activeUploadIdsRef.current.has(localId)) {
+                    resolve(null);
+                    return;
+                  }
+                  const message =
+                    err instanceof Error ? err.message : "Upload failed.";
+                  setUploads((prev) =>
+                    prev.map((item) =>
+                      item.localId === localId
+                        ? {
+                            ...item,
+                            status: "error",
+                            error: message,
+                          }
+                        : item,
+                    ),
+                  );
+                  resolve(null);
+                })
+                .finally(() => {
+                  abortControllersRef.current.delete(localId);
+                  inFlightCountRef.current = Math.max(
+                    0,
+                    inFlightCountRef.current - 1,
+                  );
+                  pumpQueue();
+                });
+            };
+
+            pendingQueueRef.current.push({
+              localId,
+              run,
+              cancel: finishNull,
+            });
+          }),
       );
 
+      pumpQueue();
+      const results = await Promise.all(promises);
       return results.filter((r): r is NonNullable<typeof r> => r !== null);
     },
-    [store, snapshot.emailProof],
+    [store, pumpQueue],
   );
 
-  const removeUpload = useCallback((localId: string) => {
-    setUploads((prev) => {
-      const target = prev.find((item) => item.localId === localId);
-      if (target?.previewUrl && previewUrlsRef.current.has(target.previewUrl)) {
-        try {
-          URL.revokeObjectURL(target.previewUrl);
-        } catch {
-          // ignore
-        }
-        previewUrlsRef.current.delete(target.previewUrl);
+  const removeUpload = useCallback(
+    (localId: string) => {
+      activeUploadIdsRef.current.delete(localId);
+      const controller = abortControllersRef.current.get(localId);
+      if (controller) {
+        abortControllersRef.current.delete(localId);
+        controller.abort();
       }
-      return prev.filter((item) => item.localId !== localId);
-    });
-  }, []);
+      const nextQueue: QueuedUploadTask[] = [];
+      for (const task of pendingQueueRef.current) {
+        if (task.localId === localId) {
+          task.cancel();
+        } else {
+          nextQueue.push(task);
+        }
+      }
+      pendingQueueRef.current = nextQueue;
+
+      setUploads((prev) => {
+        const target = prev.find((item) => item.localId === localId);
+        if (target?.previewUrl && previewUrlsRef.current.has(target.previewUrl)) {
+          try {
+            URL.revokeObjectURL(target.previewUrl);
+          } catch {
+            // ignore
+          }
+          previewUrlsRef.current.delete(target.previewUrl);
+        }
+        return prev.filter((item) => item.localId !== localId);
+      });
+      pumpQueue();
+    },
+    [pumpQueue],
+  );
 
   const clearUploads = useCallback(() => {
+    activeUploadIdsRef.current.clear();
+    for (const task of pendingQueueRef.current) {
+      task.cancel();
+    }
+    pendingQueueRef.current = [];
+    for (const controller of abortControllersRef.current.values()) {
+      controller.abort();
+    }
+    abortControllersRef.current.clear();
     for (const url of previewUrlsRef.current) {
       try {
         URL.revokeObjectURL(url);
@@ -526,10 +672,20 @@ export function useGlinkUpload() {
     }
     previewUrlsRef.current.clear();
     setUploads([]);
-    setError(null);
   }, []);
 
-  const uploading = uploads.some((u) => u.status === "uploading");
+  const uploading = uploads.some(
+    (u) => u.status === "queued" || u.status === "uploading",
+  );
+  const error = useMemo(() => {
+    for (let i = uploads.length - 1; i >= 0; i--) {
+      const item = uploads[i];
+      if (item && item.status === "error" && item.error) {
+        return item.error;
+      }
+    }
+    return null;
+  }, [uploads]);
   const readyImageIds = uploads
     .filter((u) => u.status === "ready" && u.imageId)
     .map((u) => u.imageId as string);

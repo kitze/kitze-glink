@@ -119,8 +119,30 @@ export interface GlinkClientOptions {
 
 export interface GlinkUploadFileOptions {
   onProgress?: (progress: number) => void;
+  onProgressError?: (error: unknown) => void;
   emailProof?: string;
   signal?: AbortSignal;
+}
+
+function notifyUploadProgress(
+  onProgress: ((progress: number) => void) | undefined,
+  progress: number,
+  onProgressError?: (error: unknown) => void,
+): void {
+  if (!onProgress) return;
+  try {
+    onProgress(progress);
+  } catch (err) {
+    if (onProgressError) {
+      try {
+        onProgressError(err);
+      } catch {
+        // Never allow observer error handlers to fail uploads
+      }
+    } else if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error("[glink] upload onProgress callback failed:", err);
+    }
+  }
 }
 
 export interface GlinkEmbedUrlQuery {
@@ -267,6 +289,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
       body?: unknown;
       signal?: AbortSignal;
       headers?: Record<string, string>;
+      allowEmptyResponse?: boolean;
     } = {},
   ): Promise<T> {
     const fetchFn = resolveFetch();
@@ -307,7 +330,14 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     }
 
     if (res.status === 204) {
-      return undefined as T;
+      if (init.allowEmptyResponse) {
+        return undefined as T;
+      }
+      throw new GlinkApiError(
+        "Unexpected empty response (204 No Content).",
+        204,
+        "EMPTY_RESPONSE",
+      );
     }
 
     return (await res.json()) as T;
@@ -352,25 +382,40 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
       return fetchChangelogsList(opts);
     },
 
-    markChangelogsSeen(ids) {
-      return requestJson<GlinkOkCountResponse>("/changelogs/seen", {
-        method: "POST",
-        body: ids ? { ids } : {},
-      });
+    async markChangelogsSeen(ids) {
+      const res = await requestJson<GlinkOkCountResponse | undefined>(
+        "/changelogs/seen",
+        {
+          method: "POST",
+          body: ids ? { ids } : {},
+          allowEmptyResponse: true,
+        },
+      );
+      return res ?? { ok: true, count: 0 };
     },
 
-    markChangelogsRead(ids) {
-      return requestJson<GlinkOkCountResponse>("/changelogs/read", {
-        method: "POST",
-        body: ids ? { ids } : {},
-      });
+    async markChangelogsRead(ids) {
+      const res = await requestJson<GlinkOkCountResponse | undefined>(
+        "/changelogs/read",
+        {
+          method: "POST",
+          body: ids ? { ids } : {},
+          allowEmptyResponse: true,
+        },
+      );
+      return res ?? { ok: true, count: 0 };
     },
 
-    markChangelogsUnread(ids) {
-      return requestJson<GlinkOkCountResponse>("/changelogs/unread", {
-        method: "POST",
-        body: { ids },
-      });
+    async markChangelogsUnread(ids) {
+      const res = await requestJson<GlinkOkCountResponse | undefined>(
+        "/changelogs/unread",
+        {
+          method: "POST",
+          body: { ids },
+          allowEmptyResponse: true,
+        },
+      );
+      return res ?? { ok: true, count: 0 };
     },
 
     getRequests(opts) {
@@ -399,18 +444,20 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
       });
     },
 
-    markRequestRead(id) {
-      return requestJson<GlinkOkResponse>(
+    async markRequestRead(id) {
+      const res = await requestJson<GlinkOkResponse | undefined>(
         `/requests/${encodeURIComponent(id)}/read`,
-        { method: "POST" },
+        { method: "POST", allowEmptyResponse: true },
       );
+      return res ?? { ok: true };
     },
 
-    markRequestUnread(id) {
-      return requestJson<GlinkOkResponse>(
+    async markRequestUnread(id) {
+      const res = await requestJson<GlinkOkResponse | undefined>(
         `/requests/${encodeURIComponent(id)}/unread`,
-        { method: "POST" },
+        { method: "POST", allowEmptyResponse: true },
       );
+      return res ?? { ok: true };
     },
 
     addComment(requestId, input) {
@@ -448,7 +495,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
 
     async uploadFile(file, opts = {}) {
       validateGlinkUploadFile(file);
-      opts.onProgress?.(0);
+      notifyUploadProgress(opts.onProgress, 0, opts.onProgressError);
 
       const fileName = file.name || `upload-${Date.now()}`;
       const fileType = file.type;
@@ -461,7 +508,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
         signal: opts.signal,
       });
 
-      opts.onProgress?.(0.2);
+      notifyUploadProgress(opts.onProgress, 0.2, opts.onProgressError);
 
       if (!isAllowedRemoteUrl(init.uploadUrl)) {
         throw new GlinkApiError(
@@ -491,7 +538,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
         throw await parseGlinkErrorResponse(putRes);
       }
 
-      opts.onProgress?.(1);
+      notifyUploadProgress(opts.onProgress, 1, opts.onProgressError);
 
       return {
         imageId: init.imageId,
@@ -528,10 +575,12 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
         : `${baseUrl}/account/connect`;
     },
 
-    disconnectAccount() {
-      return requestJson<GlinkOkResponse>("/account", {
+    async disconnectAccount() {
+      const res = await requestJson<GlinkOkResponse | undefined>("/account", {
         method: "DELETE",
+        allowEmptyResponse: true,
       });
+      return res ?? { ok: true };
     },
 
     startClaimHandoff() {

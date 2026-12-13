@@ -1,5 +1,11 @@
-import { g as GlinkClient, n as GlinkVerifyStart, p as GlinkDesktopAuthConfirmInput, q as GlinkDesktopAuthSession, T as GlinkOkResponse, N as GlinkDesktopOAuthStartResponse, M as GlinkDesktopOAuthPollResponse, r as GlinkOAuthPopupResult, A as GlinkAccountProfile, Y as GlinkTokenStorage } from './client-CBX0pgez.js';
-export { L as GlinkDesktopAuthStartInput } from './client-CBX0pgez.js';
+import { r as GlinkClient, _ as GlinkVerifyStart, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, M as GlinkOkResponse, C as GlinkDesktopOAuthStartResponse, B as GlinkDesktopOAuthPollResponse, K as GlinkOAuthPopupResult, e as GlinkAccountProfile, V as GlinkTokenStorage } from './client-5aTdde10.js';
+export { A as GlinkDesktopAuthStartInput } from './client-5aTdde10.js';
+
+/**
+ * Strictly verifies that a client implements the full `GlinkDesktopClient`
+ * runtime surface rather than trusting a marker property or partial subset.
+ */
+declare function isDesktopClient(client: unknown): client is GlinkDesktopClient;
 
 interface GlinkDesktopClientOptions {
     /** Absolute BFF base URL (e.g. `https://releaseflow.net/api/glink/kitze/mindy`). */
@@ -54,12 +60,12 @@ interface GlinkDesktopClient extends GlinkClient {
     startDesktopAuth(email: string, deviceName?: string): Promise<GlinkVerifyStart>;
     confirmDesktopAuth(input: GlinkDesktopAuthConfirmInput): Promise<GlinkDesktopAuthSession>;
     signOutDesktop(): Promise<GlinkOkResponse>;
-    startDesktopOAuth(deepLinkScheme?: string): Promise<GlinkDesktopOAuthStartResponse>;
+    startDesktopOAuth(deepLinkScheme?: string, signal?: AbortSignal): Promise<GlinkDesktopOAuthStartResponse>;
     pollDesktopOAuth(pollToken: string, signal?: AbortSignal): Promise<GlinkDesktopOAuthPollResponse>;
     connectAccountDesktop(opts?: GlinkDesktopConnectOptions): Promise<GlinkDesktopConnectResult>;
     hasDesktopSession(): Promise<boolean>;
 }
-declare function isDesktopClient(client: unknown): client is GlinkDesktopClient;
+
 /**
  * In-memory token storage for tests and ephemeral desktop sessions.
  */
