@@ -27,7 +27,7 @@ export {
   type GlinkBellTab,
 } from "./react/GlinkNotificationBell.js";
 
-export { MegaphoneIcon, BellIcon } from "./react/icons.js";
+export { MegaphoneIcon, BellIcon, BugIcon } from "./react/icons.js";
 
 export {
   GlinkReportDialog,
@@ -51,6 +51,14 @@ export {
 } from "./react/GlinkClaimModal.js";
 
 export { GlinkEmbed, type GlinkEmbedProps } from "./react/GlinkEmbed.js";
+
+export {
+  GlinkBugReporter,
+  type GlinkBugReporterProps,
+  type GlinkBugReporterKind,
+  type GlinkBugReporterTriggerState,
+  type GlinkBugReporterTriggerProps,
+} from "./react/GlinkBugReporter.js";
 
 export {
   createGlinkSpotlightCommands,

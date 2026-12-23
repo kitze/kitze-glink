@@ -1,16 +1,18 @@
 import {
   GlinkStore
-} from "./chunk-SSQTWPB4.js";
+} from "./chunk-6PRUEG3V.js";
 import {
   GLINK_ALLOWED_UPLOAD_TYPES,
   GlinkApiError,
+  applyGlinkEmbedPrefill,
   buildGlinkEmbedUrl,
   extractOrigin,
   isAllowedRemoteUrl,
   isGlinkImageMime,
+  isGlinkRequestFormKind,
   isGlinkVideoMime,
   isSafeMediaOrLinkUrl
-} from "./chunk-HL2UO77Q.js";
+} from "./chunk-2B3TMRXB.js";
 
 // src/react/context.tsx
 import {
@@ -858,6 +860,21 @@ function RotateCcwIcon(props) {
   return /* @__PURE__ */ jsxs(Svg, { ...props, children: [
     /* @__PURE__ */ jsx2("path", { d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
     /* @__PURE__ */ jsx2("path", { d: "M3 3v5h5" })
+  ] });
+}
+function BugIcon(props) {
+  return /* @__PURE__ */ jsxs(Svg, { ...props, children: [
+    /* @__PURE__ */ jsx2("path", { d: "m8 2 1.88 1.88" }),
+    /* @__PURE__ */ jsx2("path", { d: "M14.12 3.88 16 2" }),
+    /* @__PURE__ */ jsx2("path", { d: "M9 7.13v-1a3 3 0 1 1 6 0v1" }),
+    /* @__PURE__ */ jsx2("path", { d: "M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" }),
+    /* @__PURE__ */ jsx2("path", { d: "M12 20v-9" }),
+    /* @__PURE__ */ jsx2("path", { d: "M6.53 9C4.6 8.8 3 7.1 3 5" }),
+    /* @__PURE__ */ jsx2("path", { d: "M6 13H2" }),
+    /* @__PURE__ */ jsx2("path", { d: "M3 21c0-2.1 1.7-3.9 3.8-4" }),
+    /* @__PURE__ */ jsx2("path", { d: "M20.97 5c0 2.1-1.6 3.8-3.5 4" }),
+    /* @__PURE__ */ jsx2("path", { d: "M22 13h-4" }),
+    /* @__PURE__ */ jsx2("path", { d: "M17.2 17c2.1.1 3.8 1.9 3.8 4" })
   ] });
 }
 
@@ -3662,6 +3679,7 @@ import {
 } from "react";
 import { jsx as jsx9, jsxs as jsxs8 } from "react/jsx-runtime";
 var DEFAULT_SANDBOX = "allow-scripts allow-forms allow-popups";
+var CROSS_ORIGIN_FORM_SANDBOX = `${DEFAULT_SANDBOX} allow-same-origin`;
 var NOOP_SUBSCRIBE = () => () => {
 };
 var NULL_SNAPSHOT = () => null;
@@ -3681,18 +3699,26 @@ function GlinkEmbed({
   app: appProp,
   mode: modeProp,
   switcher,
+  prefill,
   authenticated = false,
   title,
   minHeight = 360,
   maxHeight = 4e3,
   autoResize = true,
-  sandbox = DEFAULT_SANDBOX,
+  sandbox: sandboxProp,
   className,
   style,
   onResize,
   onLoad,
-  onError
+  onError,
+  onCreated
 }) {
+  const isRequestForm = isGlinkRequestFormKind(kind);
+  const prefillTitle = prefill?.title;
+  const prefillDescription = prefill?.description;
+  const prefillCategory = prefill?.category;
+  const prefillEnv = prefill?.env;
+  const prefillGuestEmail = prefill?.guestEmail;
   const safeMinHeight = Number.isFinite(minHeight) && minHeight > 0 ? Math.round(minHeight) : 360;
   const safeMaxHeight = Number.isFinite(maxHeight) && maxHeight >= safeMinHeight ? Math.round(maxHeight) : safeMinHeight;
   const iframeRef = useRef8(null);
@@ -3702,6 +3728,8 @@ function GlinkEmbed({
   onResizeRef.current = onResize;
   onLoadRef.current = onLoad;
   onErrorRef.current = onError;
+  const onCreatedRef = useRef8(onCreated);
+  onCreatedRef.current = onCreated;
   const [resolvedUrl, setResolvedUrl] = useState8(null);
   const [loadingUrl, setLoadingUrl] = useState8(authenticated);
   const [iframeLoaded, setIframeLoaded] = useState8(false);
@@ -3753,7 +3781,14 @@ function GlinkEmbed({
         channel: effectiveChannel,
         app: effectiveApp,
         mode: effectiveMode,
-        switcher: effectiveSwitcher
+        switcher: effectiveSwitcher,
+        prefill: {
+          title: prefillTitle,
+          description: prefillDescription,
+          category: prefillCategory,
+          env: prefillEnv,
+          guestEmail: prefillGuestEmail
+        }
       });
       return { url, error: null };
     } catch (err) {
@@ -3778,7 +3813,12 @@ function GlinkEmbed({
     effectiveChannel,
     effectiveApp,
     effectiveMode,
-    effectiveSwitcher
+    effectiveSwitcher,
+    prefillTitle,
+    prefillDescription,
+    prefillCategory,
+    prefillEnv,
+    prefillGuestEmail
   ]);
   useEffect8(() => {
     if (!authenticated) {
@@ -3845,7 +3885,19 @@ function GlinkEmbed({
         onErrorRef.current?.(e);
         return;
       }
-      setResolvedUrl(candidateUrl);
+      let finalUrl = candidateUrl;
+      if (isRequestForm) {
+        const parsed = new URL(finalUrl);
+        applyGlinkEmbedPrefill(parsed.searchParams, kind, {
+          title: prefillTitle,
+          description: prefillDescription,
+          category: prefillCategory,
+          env: prefillEnv,
+          guestEmail: prefillGuestEmail
+        });
+        finalUrl = parsed.toString();
+      }
+      setResolvedUrl(finalUrl);
       setLoadingUrl(false);
     }).catch((err) => {
       if (controller.signal.aborted) return;
@@ -3873,7 +3925,13 @@ function GlinkEmbed({
     effectiveChannel,
     effectiveApp,
     effectiveMode,
-    effectiveSwitcher
+    effectiveSwitcher,
+    isRequestForm,
+    prefillTitle,
+    prefillDescription,
+    prefillCategory,
+    prefillEnv,
+    prefillGuestEmail
   ]);
   useEffect8(() => {
     setIframeLoaded(false);
@@ -3887,8 +3945,15 @@ function GlinkEmbed({
     () => resolvedUrl ? extractOrigin(resolvedUrl) : allowedOrigin,
     [resolvedUrl, allowedOrigin]
   );
+  const sandbox = useMemo4(() => {
+    if (sandboxProp !== void 0) return sandboxProp;
+    if ((kind === "bug" || kind === "feedback") && expectedOrigin && typeof window !== "undefined" && window.location.origin !== expectedOrigin) {
+      return CROSS_ORIGIN_FORM_SANDBOX;
+    }
+    return DEFAULT_SANDBOX;
+  }, [sandboxProp, kind, expectedOrigin]);
   useEffect8(() => {
-    if (!autoResize || !expectedOrigin) return;
+    if (!autoResize && !isRequestForm || !expectedOrigin) return;
     const handleMessage = (event) => {
       if (event.origin !== expectedOrigin) return;
       const contentWindow = iframeRef.current?.contentWindow;
@@ -3898,7 +3963,13 @@ function GlinkEmbed({
       const data = event.data;
       if (!data || typeof data !== "object") return;
       const payload = data;
-      if (payload.type === "glink:resize" && typeof payload.height === "number" && Number.isFinite(payload.height)) {
+      if (payload.type === "glink:request-created") {
+        if (isRequestForm && typeof payload.requestId === "string" && payload.requestId.trim() !== "") {
+          onCreatedRef.current?.(payload.requestId);
+        }
+        return;
+      }
+      if (autoResize && payload.type === "glink:resize" && typeof payload.height === "number" && Number.isFinite(payload.height)) {
         const clamped = Math.min(
           safeMaxHeight,
           Math.max(safeMinHeight, Math.round(payload.height))
@@ -3909,7 +3980,7 @@ function GlinkEmbed({
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [autoResize, expectedOrigin, safeMinHeight, safeMaxHeight]);
+  }, [autoResize, isRequestForm, expectedOrigin, safeMinHeight, safeMaxHeight]);
   const iframeTitle = title ?? `Glink ${kind}`;
   if (error) {
     return /* @__PURE__ */ jsx9("div", { className: cn("glink-embed-frame glink-alert glink-alert-error", className), children: error });
@@ -3943,6 +4014,161 @@ function GlinkEmbed({
       ]
     }
   );
+}
+
+// src/react/GlinkBugReporter.tsx
+import {
+  useCallback as useCallback4,
+  useEffect as useEffect9,
+  useId,
+  useRef as useRef9,
+  useState as useState9
+} from "react";
+import { createPortal as createPortal2 } from "react-dom";
+import { Fragment as Fragment4, jsx as jsx10, jsxs as jsxs9 } from "react/jsx-runtime";
+function GlinkBugReporter({
+  username,
+  projectSlug,
+  baseUrl = "https://glink.so",
+  kind = "bug",
+  prefill,
+  theme: themeProp,
+  defaultOpen = false,
+  open: openProp,
+  onOpenChange,
+  onCreated,
+  closeOnCreated = false,
+  label,
+  trigger,
+  height = 640,
+  className,
+  dialogClassName,
+  onError
+}) {
+  const providerTheme = useOptionalGlinkContext()?.theme;
+  const theme = themeProp ?? providerTheme ?? "auto";
+  const [internalOpen, setInternalOpen] = useState9(defaultOpen);
+  const open = openProp ?? internalOpen;
+  const [mounted, setMounted] = useState9(false);
+  useEffect9(() => setMounted(true), []);
+  const triggerRef = useRef9(null);
+  const dialogRef = useRef9(null);
+  const closeRef = useRef9(null);
+  const titleId = useId();
+  const onOpenChangeRef = useRef9(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const onCreatedRef = useRef9(onCreated);
+  onCreatedRef.current = onCreated;
+  const setOpen = useCallback4((next) => {
+    setInternalOpen(next);
+    onOpenChangeRef.current?.(next);
+  }, []);
+  useDialogFocus(open && mounted, dialogRef, {
+    trapFocus: true,
+    initialFocusRef: closeRef,
+    returnFocusRef: triggerRef
+  });
+  useEffect9(() => {
+    if (!open) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, setOpen]);
+  const handleCreated = useCallback4(
+    (requestId) => {
+      onCreatedRef.current?.(requestId);
+      if (closeOnCreated) setOpen(false);
+    },
+    [closeOnCreated, setOpen]
+  );
+  const heading = label ?? (kind === "bug" ? "Report bug" : "Send feedback");
+  const safeHeight = Number.isFinite(height) && height > 0 ? Math.round(height) : 640;
+  const triggerProps = {
+    ref: triggerRef,
+    type: "button",
+    "aria-haspopup": "dialog",
+    "aria-expanded": open,
+    onClick: () => setOpen(!open)
+  };
+  const triggerNode = trigger ? trigger({ open }, triggerProps) : /* @__PURE__ */ jsxs9(
+    "button",
+    {
+      ...triggerProps,
+      className: cn(
+        "glink-btn glink-btn-secondary glink-bug-reporter-trigger",
+        className
+      ),
+      "data-glink-theme": theme,
+      children: [
+        /* @__PURE__ */ jsx10(BugIcon, { size: 14 }),
+        /* @__PURE__ */ jsx10("span", { children: heading })
+      ]
+    }
+  );
+  const dialogNode = open && mounted && typeof document !== "undefined" ? createPortal2(
+    /* @__PURE__ */ jsx10(
+      "div",
+      {
+        className: "glink-overlay glink-bug-reporter-overlay",
+        "data-glink-theme": theme,
+        onClick: (e) => {
+          if (e.target === e.currentTarget) setOpen(false);
+        },
+        children: /* @__PURE__ */ jsxs9(
+          "div",
+          {
+            ref: dialogRef,
+            tabIndex: -1,
+            className: cn("glink-dialog glink-bug-reporter", dialogClassName),
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-labelledby": titleId,
+            children: [
+              /* @__PURE__ */ jsxs9("div", { className: "glink-dialog-header", children: [
+                /* @__PURE__ */ jsx10("h2", { id: titleId, className: "glink-dialog-title", children: heading }),
+                /* @__PURE__ */ jsx10(
+                  "button",
+                  {
+                    ref: closeRef,
+                    type: "button",
+                    className: "glink-icon-btn",
+                    "aria-label": "Close",
+                    onClick: () => setOpen(false),
+                    children: /* @__PURE__ */ jsx10(XIcon, { size: 15 })
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsx10(
+                GlinkEmbed,
+                {
+                  kind,
+                  username,
+                  projectSlug,
+                  baseUrl,
+                  theme: theme === "auto" ? void 0 : theme,
+                  prefill,
+                  title: typeof heading === "string" ? heading : void 0,
+                  minHeight: safeHeight,
+                  maxHeight: safeHeight,
+                  autoResize: false,
+                  className: "glink-bug-reporter-embed",
+                  onCreated: handleCreated,
+                  onError
+                }
+              )
+            ]
+          }
+        )
+      }
+    ),
+    document.body
+  ) : null;
+  return /* @__PURE__ */ jsxs9(Fragment4, { children: [
+    triggerNode,
+    dialogNode
+  ] });
 }
 
 // src/react/spotlight.ts
@@ -4015,6 +4241,7 @@ export {
   useGlinkAccount,
   BellIcon,
   MegaphoneIcon,
+  BugIcon,
   GlinkClaimModal,
   GlinkAttachmentPicker,
   GlinkReportDialog,
@@ -4022,6 +4249,7 @@ export {
   GlinkNotificationBell,
   GlinkUpdates,
   GlinkEmbed,
+  GlinkBugReporter,
   createGlinkSpotlightCommands
 };
-//# sourceMappingURL=chunk-YB7GJYA3.js.map
+//# sourceMappingURL=chunk-TR3XUKVN.js.map

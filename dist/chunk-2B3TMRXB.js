@@ -64,6 +64,35 @@ function isSafeMediaOrLinkUrl(rawUrl) {
   }
   return isAllowedRemoteUrl(trimmed);
 }
+var REQUEST_FORM_KINDS = /* @__PURE__ */ new Set([
+  "create-request",
+  "bug",
+  "feedback"
+]);
+var PREFILL_LIMITS = {
+  title: 200,
+  description: 4e3,
+  category: 100,
+  env: 300,
+  guestEmail: 254
+};
+var PREFILL_KEYS = Object.keys(PREFILL_LIMITS);
+function isGlinkRequestFormKind(kind) {
+  return REQUEST_FORM_KINDS.has(kind);
+}
+function applyGlinkEmbedPrefill(params, kind, prefill) {
+  if (!isGlinkRequestFormKind(kind)) return;
+  for (const key of PREFILL_KEYS) {
+    const raw = prefill?.[key];
+    const value = typeof raw === "string" ? raw.trim() : "";
+    if (value) {
+      params.set(key, value.slice(0, PREFILL_LIMITS[key]));
+    }
+  }
+  if (kind === "bug" && !params.has("category")) {
+    params.set("category", "bug");
+  }
+}
 function buildGlinkEmbedUrl(options) {
   const baseUrl = (options.baseUrl ?? DEFAULT_GLINK_BASE_URL).replace(
     /\/+$/,
@@ -82,6 +111,8 @@ function buildGlinkEmbedUrl(options) {
       path = `/${username}/${projectSlug}/widget`;
       break;
     case "create-request":
+    case "bug":
+    case "feedback":
       path = `/${username}/${projectSlug}/create-request/embed`;
       break;
     case "changelog-summary": {
@@ -129,6 +160,7 @@ function buildGlinkEmbedUrl(options) {
       params.set("switcher", options.switcher ? "true" : "false");
     }
   }
+  applyGlinkEmbedPrefill(params, options.kind, options.prefill);
   const query = params.toString();
   return query ? `${baseUrl}${path}?${query}` : `${baseUrl}${path}`;
 }
@@ -526,7 +558,10 @@ function createGlinkClient(options = {}) {
     },
     getEmbedUrl(query) {
       const params = new URLSearchParams();
-      params.set("kind", query.kind);
+      params.set(
+        "kind",
+        query.kind === "bug" || query.kind === "feedback" ? "create-request" : query.kind
+      );
       if (query.slug) params.set("slug", query.slug);
       if (query.versionFrom) params.set("versionFrom", query.versionFrom);
       if (query.versionTo) params.set("versionTo", query.versionTo);
@@ -572,6 +607,8 @@ export {
   validateGlinkVisibilityMode,
   isAllowedRemoteUrl,
   isSafeMediaOrLinkUrl,
+  isGlinkRequestFormKind,
+  applyGlinkEmbedPrefill,
   buildGlinkEmbedUrl,
   buildEmbedUrl,
   extractOrigin,
@@ -588,4 +625,4 @@ export {
   createGlinkClient,
   isDesktopClient
 };
-//# sourceMappingURL=chunk-HL2UO77Q.js.map
+//# sourceMappingURL=chunk-2B3TMRXB.js.map

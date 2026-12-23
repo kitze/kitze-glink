@@ -17,6 +17,8 @@ export {
 export {
   buildEmbedUrl,
   buildGlinkEmbedUrl,
+  applyGlinkEmbedPrefill,
+  isGlinkRequestFormKind,
   extractOrigin,
   isAllowedRemoteUrl,
   isSafeMediaOrLinkUrl,
@@ -78,6 +80,7 @@ export {
   type GlinkEmbedKind,
   type GlinkEmbedTheme,
   type GlinkEmbedOptions,
+  type GlinkEmbedPrefill,
   type GlinkEmbedUrlResponse,
   type GlinkOkResponse,
   type GlinkOkCountResponse,

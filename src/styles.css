@@ -1477,3 +1477,56 @@
 .glink-embed-iframe-hidden {
   opacity: 0;
 }
+
+/* Zero-BFF bug reporter */
+.glink-bug-reporter-trigger {
+  gap: 6px;
+}
+
+.glink-bug-reporter {
+  display: flex;
+  flex-direction: column;
+  max-width: 520px;
+  max-height: calc(100dvh - 32px);
+}
+
+.glink-bug-reporter .glink-dialog-header {
+  flex: none;
+}
+
+.glink-bug-reporter-embed {
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  border: 0;
+  border-radius: 0;
+}
+
+.glink-bug-reporter-embed .glink-embed-iframe {
+  max-height: calc(100dvh - 82px);
+}
+
+.glink-bug-reporter-embed.glink-alert {
+  margin: 14px;
+  flex: none;
+  border: 1px solid var(--glink-danger-border);
+  border-radius: var(--glink-radius-sm);
+}
+
+@media (max-width: 640px) {
+  .glink-bug-reporter-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .glink-bug-reporter {
+    max-width: none;
+    max-height: 92dvh;
+    border-width: 1px 0 0;
+    border-radius: var(--glink-radius) var(--glink-radius) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .glink-bug-reporter-embed .glink-embed-iframe {
+    max-height: calc(92dvh - 50px);
+  }
+}

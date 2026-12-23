@@ -1,7 +1,9 @@
 "use client";
 import {
   BellIcon,
+  BugIcon,
   GlinkAttachmentPicker,
+  GlinkBugReporter,
   GlinkClaimModal,
   GlinkEmbed,
   GlinkNotificationBell,
@@ -19,12 +21,14 @@ import {
   useGlinkStatus,
   useGlinkThread,
   useGlinkUpload
-} from "./chunk-YB7GJYA3.js";
-import "./chunk-SSQTWPB4.js";
-import "./chunk-HL2UO77Q.js";
+} from "./chunk-TR3XUKVN.js";
+import "./chunk-6PRUEG3V.js";
+import "./chunk-2B3TMRXB.js";
 export {
   BellIcon,
+  BugIcon,
   GlinkAttachmentPicker,
+  GlinkBugReporter,
   GlinkClaimModal,
   GlinkEmbed,
   GlinkNotificationBell,

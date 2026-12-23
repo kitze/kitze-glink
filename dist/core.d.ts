@@ -1,6 +1,6 @@
-import { E as GlinkEmbedOptions, $ as GlinkVisibilityMode } from './client-5aTdde10.js';
-export { G as GLINK_ALLOWED_IMAGE_TYPES, a as GLINK_ALLOWED_UPLOAD_TYPES, b as GLINK_ALLOWED_VIDEO_TYPES, c as GLINK_MAX_IMAGE_BYTES, d as GLINK_MAX_VIDEO_BYTES, e as GlinkAccountProfile, f as GlinkApiError, g as GlinkAttachment, h as GlinkCategory, i as GlinkChangelog, j as GlinkChangelogChange, k as GlinkChangelogEntry, l as GlinkChangelogMedia, m as GlinkChangelogsResponse, n as GlinkClaimConfirmResult, o as GlinkClaimHandoff, p as GlinkClaimPreview, q as GlinkClaimableRequest, r as GlinkClient, s as GlinkClientOptions, t as GlinkCloseReopenResponse, u as GlinkComment, v as GlinkCommentAuthor, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, A as GlinkDesktopAuthStartInput, B as GlinkDesktopOAuthPollResponse, C as GlinkDesktopOAuthStartResponse, D as GlinkEmbedKind, F as GlinkEmbedTheme, H as GlinkEmbedUrlQuery, I as GlinkEmbedUrlResponse, J as GlinkListChangelogsOptions, K as GlinkOAuthPopupResult, L as GlinkOkCountResponse, M as GlinkOkResponse, N as GlinkOwnerActivityKind, O as GlinkRequestListItem, P as GlinkRequestStatusFilter, Q as GlinkRequestUnreadReason, R as GlinkRequestsResponse, S as GlinkStatus, T as GlinkThread, U as GlinkThreadEvent, V as GlinkTokenStorage, W as GlinkUploadFileOptions, X as GlinkUploadInitResponse, Y as GlinkUploadedFile, Z as GlinkVerifyConfirm, _ as GlinkVerifyStart, a0 as createGlinkClient, a1 as isGlinkImageMime, a2 as isGlinkVideoMime, a3 as validateGlinkUploadFile } from './client-5aTdde10.js';
-export { G as GlinkConnectPopupOptions, a as GlinkErrorState, b as GlinkLoadingState, c as GlinkSnapshot, d as GlinkStore, e as GlinkStoreOptions, f as createGlinkStore } from './store-bGz3lItS.js';
+import { D as GlinkEmbedKind, F as GlinkEmbedPrefill, E as GlinkEmbedOptions, a0 as GlinkVisibilityMode } from './client-Bjn3vR67.js';
+export { G as GLINK_ALLOWED_IMAGE_TYPES, a as GLINK_ALLOWED_UPLOAD_TYPES, b as GLINK_ALLOWED_VIDEO_TYPES, c as GLINK_MAX_IMAGE_BYTES, d as GLINK_MAX_VIDEO_BYTES, e as GlinkAccountProfile, f as GlinkApiError, g as GlinkAttachment, h as GlinkCategory, i as GlinkChangelog, j as GlinkChangelogChange, k as GlinkChangelogEntry, l as GlinkChangelogMedia, m as GlinkChangelogsResponse, n as GlinkClaimConfirmResult, o as GlinkClaimHandoff, p as GlinkClaimPreview, q as GlinkClaimableRequest, r as GlinkClient, s as GlinkClientOptions, t as GlinkCloseReopenResponse, u as GlinkComment, v as GlinkCommentAuthor, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, A as GlinkDesktopAuthStartInput, B as GlinkDesktopOAuthPollResponse, C as GlinkDesktopOAuthStartResponse, H as GlinkEmbedTheme, I as GlinkEmbedUrlQuery, J as GlinkEmbedUrlResponse, K as GlinkListChangelogsOptions, L as GlinkOAuthPopupResult, M as GlinkOkCountResponse, N as GlinkOkResponse, O as GlinkOwnerActivityKind, P as GlinkRequestListItem, Q as GlinkRequestStatusFilter, R as GlinkRequestUnreadReason, S as GlinkRequestsResponse, T as GlinkStatus, U as GlinkThread, V as GlinkThreadEvent, W as GlinkTokenStorage, X as GlinkUploadFileOptions, Y as GlinkUploadInitResponse, Z as GlinkUploadedFile, _ as GlinkVerifyConfirm, $ as GlinkVerifyStart, a1 as createGlinkClient, a2 as isGlinkImageMime, a3 as isGlinkVideoMime, a4 as validateGlinkUploadFile } from './client-Bjn3vR67.js';
+export { G as GlinkConnectPopupOptions, a as GlinkErrorState, b as GlinkLoadingState, c as GlinkSnapshot, d as GlinkStore, e as GlinkStoreOptions, f as createGlinkStore } from './store-CeAvoYa-.js';
 
 /**
  * Strictly validates a release channel, app, username, or project slug token.
@@ -24,6 +24,13 @@ declare function isAllowedRemoteUrl(rawUrl: string | null | undefined): boolean;
  * Rejects protocol-relative `//`, `javascript:`, `data:`, and untrusted `http:`.
  */
 declare function isSafeMediaOrLinkUrl(rawUrl: string | null | undefined): boolean;
+/** True for embed kinds that render the public request form (`create-request`, `bug`, `feedback`). */
+declare function isGlinkRequestFormKind(kind: GlinkEmbedKind): boolean;
+/**
+ * Writes request form prefill values onto `params` (trimmed, length-capped,
+ * empty values skipped). `kind: "bug"` defaults `category` to `"bug"`.
+ */
+declare function applyGlinkEmbedPrefill(params: URLSearchParams, kind: GlinkEmbedKind, prefill: GlinkEmbedPrefill | null | undefined): void;
 /**
  * Builds a properly encoded Glink embed URL for widgets, request forms,
  * changelog summaries, and version-range summaries.
@@ -93,4 +100,4 @@ declare function buildWidgetScriptTag(options: GlinkWidgetOptions): string;
  */
 declare function mountGlinkWidget(options: GlinkMountWidgetOptions): GlinkMountedWidget;
 
-export { GlinkEmbedOptions, type GlinkMountWidgetOptions, type GlinkMountedWidget, GlinkVisibilityMode, type GlinkWidgetCrossOrigin, type GlinkWidgetOptions, buildEmbedUrl, buildGlinkEmbedUrl, buildWidgetScriptTag, extractOrigin, isAllowedRemoteUrl, isSafeMediaOrLinkUrl, mountGlinkWidget, validateGlinkScopeToken, validateGlinkVisibilityMode };
+export { GlinkEmbedKind, GlinkEmbedOptions, GlinkEmbedPrefill, type GlinkMountWidgetOptions, type GlinkMountedWidget, GlinkVisibilityMode, type GlinkWidgetCrossOrigin, type GlinkWidgetOptions, applyGlinkEmbedPrefill, buildEmbedUrl, buildGlinkEmbedUrl, buildWidgetScriptTag, extractOrigin, isAllowedRemoteUrl, isGlinkRequestFormKind, isSafeMediaOrLinkUrl, mountGlinkWidget, validateGlinkScopeToken, validateGlinkVisibilityMode };

@@ -1,5 +1,5 @@
-import { s as GlinkClientOptions, r as GlinkClient, $ as GlinkVisibilityMode, e as GlinkAccountProfile, K as GlinkOAuthPopupResult, _ as GlinkVerifyStart, Z as GlinkVerifyConfirm, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, o as GlinkClaimHandoff, p as GlinkClaimPreview, n as GlinkClaimConfirmResult, S as GlinkStatus, i as GlinkChangelog, f as GlinkApiError, J as GlinkListChangelogsOptions, O as GlinkRequestListItem, P as GlinkRequestStatusFilter, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, T as GlinkThread, u as GlinkComment, Y as GlinkUploadedFile, D as GlinkEmbedKind, F as GlinkEmbedTheme } from './client-5aTdde10.js';
-import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-bGz3lItS.js';
+import { s as GlinkClientOptions, r as GlinkClient, a0 as GlinkVisibilityMode, e as GlinkAccountProfile, L as GlinkOAuthPopupResult, $ as GlinkVerifyStart, _ as GlinkVerifyConfirm, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, o as GlinkClaimHandoff, p as GlinkClaimPreview, n as GlinkClaimConfirmResult, T as GlinkStatus, i as GlinkChangelog, f as GlinkApiError, K as GlinkListChangelogsOptions, P as GlinkRequestListItem, Q as GlinkRequestStatusFilter, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, U as GlinkThread, u as GlinkComment, Z as GlinkUploadedFile, D as GlinkEmbedKind, H as GlinkEmbedTheme, F as GlinkEmbedPrefill } from './client-Bjn3vR67.js';
+import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-CeAvoYa-.js';
 import * as react from 'react';
 import { ReactNode, ButtonHTMLAttributes, Ref, ReactElement, SVGProps, CSSProperties } from 'react';
 
@@ -219,6 +219,7 @@ type IconProps = SVGProps<SVGSVGElement> & {
 };
 declare function BellIcon(props: IconProps): react.JSX.Element;
 declare function MegaphoneIcon({ strokeWidth, ...props }: IconProps): react.JSX.Element;
+declare function BugIcon(props: IconProps): react.JSX.Element;
 
 interface GlinkThreadViewProps {
     requestId: string;
@@ -271,6 +272,11 @@ interface GlinkEmbedProps {
     /** Optional channel switcher toggle (`true` | `false`, used on `widget` embeds). */
     switcher?: boolean;
     /**
+     * Request form prefill (used on `create-request`, `bug`, `feedback` embeds).
+     * `kind="bug"` defaults `category` to `"bug"`.
+     */
+    prefill?: GlinkEmbedPrefill;
+    /**
      * When true, asks the host app BFF (`GET /api/glink/embed-url`) to build
      * the themed embed URL and optionally mint a short-lived reporter session token.
      */
@@ -289,6 +295,8 @@ interface GlinkEmbedProps {
     /**
      * iframe `sandbox` attribute. Defaults to `"allow-scripts allow-forms allow-popups"`
      * (without `allow-same-origin` to prevent sandbox escape on same-origin hosts).
+     * `bug` / `feedback` embeds add `allow-same-origin` when the embed origin differs
+     * from the host page, so the form can submit and report `glink:request-created`.
      */
     sandbox?: string;
     className?: string;
@@ -296,8 +304,56 @@ interface GlinkEmbedProps {
     onResize?: (height: number) => void;
     onLoad?: () => void;
     onError?: (error: Error) => void;
+    /**
+     * Called with the new request id when the embedded request form posts a strict
+     * origin-verified `glink:request-created` message (`create-request`, `bug`, `feedback`).
+     * `create-request` needs `allow-same-origin` in `sandbox` for the origin check to pass.
+     */
+    onCreated?: (requestId: string) => void;
 }
-declare function GlinkEmbed({ kind, username, projectSlug, baseUrl, slug, versionFrom, versionTo, theme, backgroundColor, token, activationId, channel: channelProp, app: appProp, mode: modeProp, switcher, authenticated, title, minHeight, maxHeight, autoResize, sandbox, className, style, onResize, onLoad, onError, }: GlinkEmbedProps): react.JSX.Element;
+declare function GlinkEmbed({ kind, username, projectSlug, baseUrl, slug, versionFrom, versionTo, theme, backgroundColor, token, activationId, channel: channelProp, app: appProp, mode: modeProp, switcher, prefill, authenticated, title, minHeight, maxHeight, autoResize, sandbox: sandboxProp, className, style, onResize, onLoad, onError, onCreated, }: GlinkEmbedProps): react.JSX.Element;
+
+type GlinkBugReporterKind = "bug" | "feedback";
+interface GlinkBugReporterTriggerState {
+    open: boolean;
+}
+type GlinkBugReporterTriggerProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+    ref: Ref<HTMLButtonElement>;
+};
+interface GlinkBugReporterProps {
+    /** Glink username that owns the project. */
+    username: string;
+    /** Glink project slug. */
+    projectSlug: string;
+    /** Glink server origin. @default "https://glink.so" */
+    baseUrl?: string;
+    /** `"bug"` pre-selects the bug category; `"feedback"` leaves it open. @default "bug" */
+    kind?: GlinkBugReporterKind;
+    prefill?: GlinkEmbedPrefill;
+    /** Defaults to the surrounding `<GlinkProvider>` theme, or `"auto"` without one. */
+    theme?: GlinkThemeMode;
+    defaultOpen?: boolean;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    /** Called with the new request id after a successful submission. */
+    onCreated?: (requestId: string) => void;
+    /** Close the dialog as soon as the request is created. @default false */
+    closeOnCreated?: boolean;
+    /** Trigger button text and dialog heading. Defaults to `"Report bug"` / `"Send feedback"`. */
+    label?: ReactNode;
+    /** Custom trigger. Spread `triggerProps` onto a `<button>`. */
+    trigger?: (state: GlinkBugReporterTriggerState, triggerProps: GlinkBugReporterTriggerProps) => ReactElement;
+    /** Embed height in px (capped to the viewport). @default 640 */
+    height?: number;
+    className?: string;
+    dialogClassName?: string;
+    onError?: (error: Error) => void;
+}
+/**
+ * Trigger button + modal with the public Glink request form embedded.
+ * Talks to Glink directly: no `<GlinkProvider>` and no `/api/glink/*` BFF needed.
+ */
+declare function GlinkBugReporter({ username, projectSlug, baseUrl, kind, prefill, theme: themeProp, defaultOpen, open: openProp, onOpenChange, onCreated, closeOnCreated, label, trigger, height, className, dialogClassName, onError, }: GlinkBugReporterProps): react.JSX.Element;
 
 interface GlinkSpotlightCommandItem {
     readonly id: string;
@@ -320,4 +376,4 @@ interface CreateGlinkSpotlightCommandsOptions {
  */
 declare function createGlinkSpotlightCommands(options: CreateGlinkSpotlightCommandsOptions): GlinkSpotlightCommandItem[];
 
-export { BellIcon, type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkClaimModal, type GlinkClaimModalProps, type GlinkDiagnosticsProvider, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, GlinkUpdates, type GlinkUpdatesBadgeMode, type GlinkUpdatesPlacement, type GlinkUpdatesPresentation, type GlinkUpdatesProps, type GlinkUpdatesTriggerProps, type GlinkUpdatesTriggerState, type GlinkUploadItem, MegaphoneIcon, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };
+export { BellIcon, BugIcon, type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkBugReporter, type GlinkBugReporterKind, type GlinkBugReporterProps, type GlinkBugReporterTriggerProps, type GlinkBugReporterTriggerState, GlinkClaimModal, type GlinkClaimModalProps, type GlinkDiagnosticsProvider, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, GlinkUpdates, type GlinkUpdatesBadgeMode, type GlinkUpdatesPlacement, type GlinkUpdatesPresentation, type GlinkUpdatesProps, type GlinkUpdatesTriggerProps, type GlinkUpdatesTriggerState, type GlinkUploadItem, MegaphoneIcon, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };

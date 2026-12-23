@@ -218,7 +218,20 @@ interface GlinkClaimConfirmResult {
     claimedIds: string[];
     dismissedIds: string[];
 }
-type GlinkEmbedKind = "widget" | "create-request" | "changelog-summary" | "version-summary";
+type GlinkEmbedKind = "widget" | "create-request" | "bug" | "feedback" | "changelog-summary" | "version-summary";
+/**
+ * Values pre-filled into the public request form (`create-request`, `bug`,
+ * `feedback` embeds). Sent as query params and sanitized again server-side.
+ */
+interface GlinkEmbedPrefill {
+    title?: string;
+    description?: string;
+    /** Category id, name, or slug (e.g. `"bug"`). */
+    category?: string;
+    /** Single-line environment string appended to the report (e.g. `"Chrome 131 / macOS"`). */
+    env?: string;
+    guestEmail?: string;
+}
 type GlinkEmbedTheme = "light" | "dark" | "system";
 interface GlinkEmbedOptions {
     baseUrl?: string;
@@ -240,6 +253,8 @@ interface GlinkEmbedOptions {
     mode?: GlinkVisibilityMode;
     /** Whether to show the channel switcher in `widget` embeds. */
     switcher?: boolean;
+    /** Request form prefill (used on `create-request`, `bug`, `feedback` embeds). */
+    prefill?: GlinkEmbedPrefill;
 }
 interface GlinkEmbedUrlResponse {
     url: string;
@@ -409,4 +424,4 @@ interface GlinkClient {
 }
 declare function createGlinkClient(options?: GlinkClientOptions): GlinkClient;
 
-export { type GlinkVisibilityMode as $, type GlinkDesktopAuthStartInput as A, type GlinkDesktopOAuthPollResponse as B, type GlinkDesktopOAuthStartResponse as C, type GlinkEmbedKind as D, type GlinkEmbedOptions as E, type GlinkEmbedTheme as F, GLINK_ALLOWED_IMAGE_TYPES as G, type GlinkEmbedUrlQuery as H, type GlinkEmbedUrlResponse as I, type GlinkListChangelogsOptions as J, type GlinkOAuthPopupResult as K, type GlinkOkCountResponse as L, type GlinkOkResponse as M, type GlinkOwnerActivityKind as N, type GlinkRequestListItem as O, type GlinkRequestStatusFilter as P, type GlinkRequestUnreadReason as Q, type GlinkRequestsResponse as R, type GlinkStatus as S, type GlinkThread as T, type GlinkThreadEvent as U, type GlinkTokenStorage as V, type GlinkUploadFileOptions as W, type GlinkUploadInitResponse as X, type GlinkUploadedFile as Y, type GlinkVerifyConfirm as Z, type GlinkVerifyStart as _, GLINK_ALLOWED_UPLOAD_TYPES as a, createGlinkClient as a0, isGlinkImageMime as a1, isGlinkVideoMime as a2, validateGlinkUploadFile as a3, GLINK_ALLOWED_VIDEO_TYPES as b, GLINK_MAX_IMAGE_BYTES as c, GLINK_MAX_VIDEO_BYTES as d, type GlinkAccountProfile as e, GlinkApiError as f, type GlinkAttachment as g, type GlinkCategory as h, type GlinkChangelog as i, type GlinkChangelogChange as j, type GlinkChangelogEntry as k, type GlinkChangelogMedia as l, type GlinkChangelogsResponse as m, type GlinkClaimConfirmResult as n, type GlinkClaimHandoff as o, type GlinkClaimPreview as p, type GlinkClaimableRequest as q, type GlinkClient as r, type GlinkClientOptions as s, type GlinkCloseReopenResponse as t, type GlinkComment as u, type GlinkCommentAuthor as v, type GlinkCreateRequestInput as w, type GlinkCreatedRequest as x, type GlinkDesktopAuthConfirmInput as y, type GlinkDesktopAuthSession as z };
+export { type GlinkVerifyStart as $, type GlinkDesktopAuthStartInput as A, type GlinkDesktopOAuthPollResponse as B, type GlinkDesktopOAuthStartResponse as C, type GlinkEmbedKind as D, type GlinkEmbedOptions as E, type GlinkEmbedPrefill as F, GLINK_ALLOWED_IMAGE_TYPES as G, type GlinkEmbedTheme as H, type GlinkEmbedUrlQuery as I, type GlinkEmbedUrlResponse as J, type GlinkListChangelogsOptions as K, type GlinkOAuthPopupResult as L, type GlinkOkCountResponse as M, type GlinkOkResponse as N, type GlinkOwnerActivityKind as O, type GlinkRequestListItem as P, type GlinkRequestStatusFilter as Q, type GlinkRequestUnreadReason as R, type GlinkRequestsResponse as S, type GlinkStatus as T, type GlinkThread as U, type GlinkThreadEvent as V, type GlinkTokenStorage as W, type GlinkUploadFileOptions as X, type GlinkUploadInitResponse as Y, type GlinkUploadedFile as Z, type GlinkVerifyConfirm as _, GLINK_ALLOWED_UPLOAD_TYPES as a, type GlinkVisibilityMode as a0, createGlinkClient as a1, isGlinkImageMime as a2, isGlinkVideoMime as a3, validateGlinkUploadFile as a4, GLINK_ALLOWED_VIDEO_TYPES as b, GLINK_MAX_IMAGE_BYTES as c, GLINK_MAX_VIDEO_BYTES as d, type GlinkAccountProfile as e, GlinkApiError as f, type GlinkAttachment as g, type GlinkCategory as h, type GlinkChangelog as i, type GlinkChangelogChange as j, type GlinkChangelogEntry as k, type GlinkChangelogMedia as l, type GlinkChangelogsResponse as m, type GlinkClaimConfirmResult as n, type GlinkClaimHandoff as o, type GlinkClaimPreview as p, type GlinkClaimableRequest as q, type GlinkClient as r, type GlinkClientOptions as s, type GlinkCloseReopenResponse as t, type GlinkComment as u, type GlinkCommentAuthor as v, type GlinkCreateRequestInput as w, type GlinkCreatedRequest as x, type GlinkDesktopAuthConfirmInput as y, type GlinkDesktopAuthSession as z };

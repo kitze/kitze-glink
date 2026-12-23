@@ -8,12 +8,15 @@ import {
   type CSSProperties,
 } from "react";
 import {
+  applyGlinkEmbedPrefill,
   buildGlinkEmbedUrl,
   extractOrigin,
   isAllowedRemoteUrl,
+  isGlinkRequestFormKind,
 } from "../core/embed.js";
 import type {
   GlinkEmbedKind,
+  GlinkEmbedPrefill,
   GlinkEmbedTheme,
   GlinkVisibilityMode,
 } from "../core/types.js";
@@ -21,6 +24,7 @@ import { useOptionalGlinkContext } from "./context.js";
 import { cn } from "./utils.js";
 
 const DEFAULT_SANDBOX = "allow-scripts allow-forms allow-popups";
+const CROSS_ORIGIN_FORM_SANDBOX = `${DEFAULT_SANDBOX} allow-same-origin`;
 const NOOP_SUBSCRIBE = () => () => {};
 const NULL_SNAPSHOT = () => null;
 
@@ -48,6 +52,11 @@ export interface GlinkEmbedProps {
   /** Optional channel switcher toggle (`true` | `false`, used on `widget` embeds). */
   switcher?: boolean;
   /**
+   * Request form prefill (used on `create-request`, `bug`, `feedback` embeds).
+   * `kind="bug"` defaults `category` to `"bug"`.
+   */
+  prefill?: GlinkEmbedPrefill;
+  /**
    * When true, asks the host app BFF (`GET /api/glink/embed-url`) to build
    * the themed embed URL and optionally mint a short-lived reporter session token.
    */
@@ -66,6 +75,8 @@ export interface GlinkEmbedProps {
   /**
    * iframe `sandbox` attribute. Defaults to `"allow-scripts allow-forms allow-popups"`
    * (without `allow-same-origin` to prevent sandbox escape on same-origin hosts).
+   * `bug` / `feedback` embeds add `allow-same-origin` when the embed origin differs
+   * from the host page, so the form can submit and report `glink:request-created`.
    */
   sandbox?: string;
   className?: string;
@@ -73,6 +84,12 @@ export interface GlinkEmbedProps {
   onResize?: (height: number) => void;
   onLoad?: () => void;
   onError?: (error: Error) => void;
+  /**
+   * Called with the new request id when the embedded request form posts a strict
+   * origin-verified `glink:request-created` message (`create-request`, `bug`, `feedback`).
+   * `create-request` needs `allow-same-origin` in `sandbox` for the origin check to pass.
+   */
+  onCreated?: (requestId: string) => void;
 }
 
 export function GlinkEmbed({
@@ -91,18 +108,26 @@ export function GlinkEmbed({
   app: appProp,
   mode: modeProp,
   switcher,
+  prefill,
   authenticated = false,
   title,
   minHeight = 360,
   maxHeight = 4000,
   autoResize = true,
-  sandbox = DEFAULT_SANDBOX,
+  sandbox: sandboxProp,
   className,
   style,
   onResize,
   onLoad,
   onError,
+  onCreated,
 }: GlinkEmbedProps) {
+  const isRequestForm = isGlinkRequestFormKind(kind);
+  const prefillTitle = prefill?.title;
+  const prefillDescription = prefill?.description;
+  const prefillCategory = prefill?.category;
+  const prefillEnv = prefill?.env;
+  const prefillGuestEmail = prefill?.guestEmail;
   const safeMinHeight =
     Number.isFinite(minHeight) && minHeight > 0 ? Math.round(minHeight) : 360;
   const safeMaxHeight =
@@ -117,6 +142,8 @@ export function GlinkEmbed({
   onResizeRef.current = onResize;
   onLoadRef.current = onLoad;
   onErrorRef.current = onError;
+  const onCreatedRef = useRef(onCreated);
+  onCreatedRef.current = onCreated;
 
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [loadingUrl, setLoadingUrl] = useState(authenticated);
@@ -183,6 +210,13 @@ export function GlinkEmbed({
         app: effectiveApp,
         mode: effectiveMode,
         switcher: effectiveSwitcher,
+        prefill: {
+          title: prefillTitle,
+          description: prefillDescription,
+          category: prefillCategory,
+          env: prefillEnv,
+          guestEmail: prefillGuestEmail,
+        },
       });
       return { url, error: null };
     } catch (err) {
@@ -208,6 +242,11 @@ export function GlinkEmbed({
     effectiveApp,
     effectiveMode,
     effectiveSwitcher,
+    prefillTitle,
+    prefillDescription,
+    prefillCategory,
+    prefillEnv,
+    prefillGuestEmail,
   ]);
 
   useEffect(() => {
@@ -285,7 +324,20 @@ export function GlinkEmbed({
           return;
         }
 
-        setResolvedUrl(candidateUrl);
+        let finalUrl: string = candidateUrl as string;
+        if (isRequestForm) {
+          const parsed = new URL(finalUrl);
+          applyGlinkEmbedPrefill(parsed.searchParams, kind, {
+            title: prefillTitle,
+            description: prefillDescription,
+            category: prefillCategory,
+            env: prefillEnv,
+            guestEmail: prefillGuestEmail,
+          });
+          finalUrl = parsed.toString();
+        }
+
+        setResolvedUrl(finalUrl);
         setLoadingUrl(false);
       })
       .catch((err) => {
@@ -317,6 +369,12 @@ export function GlinkEmbed({
     effectiveApp,
     effectiveMode,
     effectiveSwitcher,
+    isRequestForm,
+    prefillTitle,
+    prefillDescription,
+    prefillCategory,
+    prefillEnv,
+    prefillGuestEmail,
   ]);
 
   // Reset iframe loaded state whenever the resolved URL changes
@@ -336,8 +394,21 @@ export function GlinkEmbed({
     [resolvedUrl, allowedOrigin],
   );
 
+  const sandbox = useMemo(() => {
+    if (sandboxProp !== undefined) return sandboxProp;
+    if (
+      (kind === "bug" || kind === "feedback") &&
+      expectedOrigin &&
+      typeof window !== "undefined" &&
+      window.location.origin !== expectedOrigin
+    ) {
+      return CROSS_ORIGIN_FORM_SANDBOX;
+    }
+    return DEFAULT_SANDBOX;
+  }, [sandboxProp, kind, expectedOrigin]);
+
   useEffect(() => {
-    if (!autoResize || !expectedOrigin) return;
+    if ((!autoResize && !isRequestForm) || !expectedOrigin) return;
 
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== expectedOrigin) return;
@@ -348,9 +419,25 @@ export function GlinkEmbed({
 
       const data = event.data;
       if (!data || typeof data !== "object") return;
-      const payload = data as { type?: unknown; height?: unknown };
+      const payload = data as {
+        type?: unknown;
+        height?: unknown;
+        requestId?: unknown;
+      };
+
+      if (payload.type === "glink:request-created") {
+        if (
+          isRequestForm &&
+          typeof payload.requestId === "string" &&
+          payload.requestId.trim() !== ""
+        ) {
+          onCreatedRef.current?.(payload.requestId);
+        }
+        return;
+      }
 
       if (
+        autoResize &&
         payload.type === "glink:resize" &&
         typeof payload.height === "number" &&
         Number.isFinite(payload.height)
@@ -366,7 +453,7 @@ export function GlinkEmbed({
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [autoResize, expectedOrigin, safeMinHeight, safeMaxHeight]);
+  }, [autoResize, isRequestForm, expectedOrigin, safeMinHeight, safeMaxHeight]);
 
   const iframeTitle = title ?? `Glink ${kind}`;
 

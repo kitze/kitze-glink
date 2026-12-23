@@ -6,7 +6,7 @@ Reusable zero-dependency TypeScript core + React 19 UI package for Glink host ap
 
 - `src/core/` — Framework-agnostic wire types, typed BFF client + direct presigned upload, embed URL builder, and `useSyncExternalStore`-compatible `GlinkStore`. Zero React imports allowed in `src/core*` or `src/desktop.ts`.
 - `src/desktop.ts` — Framework-agnostic Electron/desktop client (`@kitze/glink/desktop`) with `credentials: "omit"`, host auth header resolution, `glk_desk_` OTP session storage, and RFC 8252 system-browser OAuth + polling.
-- `src/react/` — `GlinkProvider`, hooks, `GlinkNotificationBell`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`, and `createGlinkSpotlightCommands`.
+- `src/react/` — `GlinkProvider`, hooks, `GlinkNotificationBell`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`, `GlinkBugReporter` (zero-BFF, no provider), and `createGlinkSpotlightCommands`.
 - `src/styles.css` — Self-contained CSS with `--glink-*` custom properties supporting light & dark themes.
 
 ## Commands

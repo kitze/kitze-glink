@@ -255,8 +255,24 @@ export interface GlinkClaimConfirmResult {
 export type GlinkEmbedKind =
   | "widget"
   | "create-request"
+  | "bug"
+  | "feedback"
   | "changelog-summary"
   | "version-summary";
+
+/**
+ * Values pre-filled into the public request form (`create-request`, `bug`,
+ * `feedback` embeds). Sent as query params and sanitized again server-side.
+ */
+export interface GlinkEmbedPrefill {
+  title?: string;
+  description?: string;
+  /** Category id, name, or slug (e.g. `"bug"`). */
+  category?: string;
+  /** Single-line environment string appended to the report (e.g. `"Chrome 131 / macOS"`). */
+  env?: string;
+  guestEmail?: string;
+}
 
 export type GlinkEmbedTheme = "light" | "dark" | "system";
 
@@ -280,6 +296,8 @@ export interface GlinkEmbedOptions {
   mode?: GlinkVisibilityMode;
   /** Whether to show the channel switcher in `widget` embeds. */
   switcher?: boolean;
+  /** Request form prefill (used on `create-request`, `bug`, `feedback` embeds). */
+  prefill?: GlinkEmbedPrefill;
 }
 
 export interface GlinkEmbedUrlResponse {

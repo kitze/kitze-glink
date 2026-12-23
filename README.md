@@ -191,6 +191,19 @@ Import the self-contained stylesheet once in your app entry (supports light, dar
 import "@kitze/glink/styles.css";
 ```
 
+## Quick Start: Zero-Backend Bug Reporter
+
+No `<GlinkProvider>`, no `/api/glink/*` BFF. Works on landing pages, docs sites and static apps:
+
+```tsx
+import { GlinkBugReporter } from "@kitze/glink/react";
+import "@kitze/glink/styles.css";
+
+<GlinkBugReporter username="kitze" projectSlug="sizzy" onCreated={(id) => console.log(id)} />
+```
+
+Optional: `prefill={{ title, description, category, env, guestEmail }}`, `theme`, `baseUrl`, `kind="feedback"`, `trigger`, `closeOnCreated`. Inline form without the modal: `<GlinkEmbed kind="bug" username="kitze" projectSlug="sizzy" onCreated={...} />`.
+
 ## Quick Start: Notification Bell + Spotlight Reporter
 
 ```tsx

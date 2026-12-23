@@ -609,7 +609,13 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
 
     getEmbedUrl(query) {
       const params = new URLSearchParams();
-      params.set("kind", query.kind);
+      // BFFs only know the canonical request form kind.
+      params.set(
+        "kind",
+        query.kind === "bug" || query.kind === "feedback"
+          ? "create-request"
+          : query.kind,
+      );
       if (query.slug) params.set("slug", query.slug);
       if (query.versionFrom) params.set("versionFrom", query.versionFrom);
       if (query.versionTo) params.set("versionTo", query.versionTo);

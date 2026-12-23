@@ -1,6 +1,8 @@
 import {
   GlinkApiError,
+  type GlinkEmbedKind,
   type GlinkEmbedOptions,
+  type GlinkEmbedPrefill,
   type GlinkVisibilityMode,
 } from "./types.js";
 
@@ -80,6 +82,50 @@ export function isSafeMediaOrLinkUrl(rawUrl: string | null | undefined): boolean
   return isAllowedRemoteUrl(trimmed);
 }
 
+const REQUEST_FORM_KINDS: ReadonlySet<GlinkEmbedKind> = new Set([
+  "create-request",
+  "bug",
+  "feedback",
+]);
+
+// Mirrors the server-side prefill limits so oversized values never bloat the URL.
+const PREFILL_LIMITS: Record<keyof GlinkEmbedPrefill, number> = {
+  title: 200,
+  description: 4000,
+  category: 100,
+  env: 300,
+  guestEmail: 254,
+};
+
+const PREFILL_KEYS = Object.keys(PREFILL_LIMITS) as Array<keyof GlinkEmbedPrefill>;
+
+/** True for embed kinds that render the public request form (`create-request`, `bug`, `feedback`). */
+export function isGlinkRequestFormKind(kind: GlinkEmbedKind): boolean {
+  return REQUEST_FORM_KINDS.has(kind);
+}
+
+/**
+ * Writes request form prefill values onto `params` (trimmed, length-capped,
+ * empty values skipped). `kind: "bug"` defaults `category` to `"bug"`.
+ */
+export function applyGlinkEmbedPrefill(
+  params: URLSearchParams,
+  kind: GlinkEmbedKind,
+  prefill: GlinkEmbedPrefill | null | undefined,
+): void {
+  if (!isGlinkRequestFormKind(kind)) return;
+  for (const key of PREFILL_KEYS) {
+    const raw = prefill?.[key];
+    const value = typeof raw === "string" ? raw.trim() : "";
+    if (value) {
+      params.set(key, value.slice(0, PREFILL_LIMITS[key]));
+    }
+  }
+  if (kind === "bug" && !params.has("category")) {
+    params.set("category", "bug");
+  }
+}
+
 /**
  * Builds a properly encoded Glink embed URL for widgets, request forms,
  * changelog summaries, and version-range summaries.
@@ -103,6 +149,8 @@ export function buildGlinkEmbedUrl(options: GlinkEmbedOptions): string {
       path = `/${username}/${projectSlug}/widget`;
       break;
     case "create-request":
+    case "bug":
+    case "feedback":
       path = `/${username}/${projectSlug}/create-request/embed`;
       break;
     case "changelog-summary": {
@@ -151,6 +199,8 @@ export function buildGlinkEmbedUrl(options: GlinkEmbedOptions): string {
       params.set("switcher", options.switcher ? "true" : "false");
     }
   }
+
+  applyGlinkEmbedPrefill(params, options.kind, options.prefill);
 
   const query = params.toString();
   return query ? `${baseUrl}${path}?${query}` : `${baseUrl}${path}`;

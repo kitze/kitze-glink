@@ -4,7 +4,7 @@ import {
   isDesktopClient,
   validateGlinkScopeToken,
   validateGlinkVisibilityMode
-} from "./chunk-HL2UO77Q.js";
+} from "./chunk-2B3TMRXB.js";
 
 // src/core/store.ts
 function toApiError(err) {
@@ -1973,4 +1973,4 @@ export {
   GlinkStore,
   createGlinkStore
 };
-//# sourceMappingURL=chunk-SSQTWPB4.js.map
+//# sourceMappingURL=chunk-6PRUEG3V.js.map
