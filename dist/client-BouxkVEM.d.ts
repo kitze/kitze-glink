@@ -1,5 +1,5 @@
 interface IntakeTokenStore {
-    get(): string | null | Promise<string | null>;
+    get(): string | null | undefined | Promise<string | null | undefined>;
     set(token: string): void | Promise<void>;
 }
 interface IntakeAttachment {
@@ -54,7 +54,8 @@ interface IntakeNewReport {
     attachmentIds?: string[];
     meta?: Record<string, string | number | boolean | null>;
 }
-type IntakeChannel = "stable" | "beta" | "alpha";
+/** A release channel, public alias or project-defined channel slug. */
+type IntakeChannel = string;
 interface IntakeChangelog {
     id: string;
     title: string;
@@ -478,13 +479,15 @@ declare function createGlinkIntakeClient(options: GlinkIntakeOptions): {
     }): Promise<{
         changelogs: IntakeChangelog[];
     }>;
-    getDigest(fromVersion?: string | undefined, toVersion?: string | undefined, selected?: IntakeChannel, app?: string | undefined, signal?: AbortSignal): Promise<IntakeDigest>;
+    getDigest(fromVersion?: string | undefined, toVersion?: string | undefined, selected?: string, app?: string | undefined, signal?: AbortSignal): Promise<IntakeDigest>;
     getCategories(signal?: AbortSignal): Promise<{
         categories: GlinkCategory[];
     }>;
     uploadAttachment(file: Blob, signal?: AbortSignal): Promise<IntakeAttachment>;
     getAttachment(id: string, signal?: AbortSignal): Promise<Blob>;
-    createReport(report: IntakeNewReport, signal?: AbortSignal): Promise<{
+    createReport(report: Omit<IntakeNewReport, "meta"> & {
+        meta?: Record<string, unknown>;
+    }, signal?: AbortSignal): Promise<{
         report: IntakeReport;
     } & IntakeClaimLink>;
     getReports({ limit, cursor, signal, }?: {

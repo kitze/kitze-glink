@@ -1,5 +1,5 @@
 export interface IntakeTokenStore {
-  get(): string | null | Promise<string | null>;
+  get(): string | null | undefined | Promise<string | null | undefined>;
   set(token: string): void | Promise<void>;
 }
 
@@ -56,7 +56,8 @@ export interface IntakeNewReport {
   meta?: Record<string, string | number | boolean | null>;
 }
 
-export type IntakeChannel = "stable" | "beta" | "alpha";
+/** A release channel, public alias or project-defined channel slug. */
+export type IntakeChannel = string;
 
 export interface IntakeChangelog {
   id: string;

@@ -2,8 +2,9 @@ import {
   GlinkStore,
   createGlinkIntakeClient,
   intakeChannel,
+  sanitizeIntakeMeta,
   validateIntakeFile
-} from "./chunk-JUEQDGFQ.js";
+} from "./chunk-OPE7XPCG.js";
 import {
   GLINK_ALLOWED_UPLOAD_TYPES,
   GlinkApiError,
@@ -79,7 +80,8 @@ function createIntakeAdapter(options) {
   const intake = createGlinkIntakeClient(options);
   const memory = /* @__PURE__ */ new Map();
   const prefix = `glink:news:${intake.baseUrl}:${options.intakeKey.slice(-16)}:`;
-  let active = "";
+  let active = scope().key;
+  const dismissed = /* @__PURE__ */ new Set();
   let statusSequence = 0;
   let checkedAt;
   let repliesCheckedAt;
@@ -104,13 +106,20 @@ function createIntakeAdapter(options) {
     const app = opts?.app ?? options.appSlug;
     return { channel, app, key: channel + ":" + (app ?? "") };
   }
+  function seedVersion(key) {
+    const { currentVersion, lastSeenVersion } = options;
+    if (currentVersion && lastSeenVersion === void 0 && !read(key + ":version")) {
+      save(key + ":version", currentVersion);
+    }
+  }
+  seedVersion(active);
   async function list(opts) {
     const { channel, app, key } = scope(opts);
     const counts = () => ({
       unseenCount: 0,
       unreadCount: key === active ? unreadCount : 0
     });
-    if (options.currentVersion || options.lastSeenVersion) {
+    if (!dismissed.has(key) && (options.currentVersion || options.lastSeenVersion)) {
       const from = options.lastSeenVersion ?? read(key + ":version");
       const digest = await intake.getDigest(
         from,
@@ -119,10 +128,9 @@ function createIntakeAdapter(options) {
         app,
         opts?.signal
       );
-      if (key === active && options.currentVersion && options.lastSeenVersion === void 0 && !opts?.signal?.aborted) {
-        save(key + ":version", options.currentVersion);
+      if (digest.direction === "upgrade" && digest.releaseCount > 0 && (Object.values(digest.groups).some((items) => items.length > 0) || digest.releases.some((release) => release.entries.length > 0))) {
+        return { ...counts(), changelogs: [], digest };
       }
-      return { ...counts(), changelogs: [], digest };
     }
     const { changelogs } = await intake.getChangelogs({
       channel,
@@ -152,6 +160,7 @@ function createIntakeAdapter(options) {
         checkedAt = void 0;
         unreadCount = 0;
         active = key;
+        seedVersion(active);
       }
       const since = read(key);
       const replySince = read("replies");
@@ -186,6 +195,10 @@ function createIntakeAdapter(options) {
     async markChangelogsRead(ids) {
       if (ids) return unsupported();
       if (checkedAt) save(active, checkedAt);
+      if (options.currentVersion && options.lastSeenVersion === void 0) {
+        save(active + ":version", options.currentVersion);
+      }
+      dismissed.add(active);
       const count = unreadCount;
       unreadCount = 0;
       return { ok: true, count };
@@ -216,19 +229,13 @@ function createIntakeAdapter(options) {
       };
     },
     async createRequest(input) {
-      const meta = {};
-      if (options.currentVersion) meta.appVersion = options.currentVersion;
-      for (const [k, v] of Object.entries(input.meta ?? {})) {
-        if (v === null || typeof v === "number" || typeof v === "string" || typeof v === "boolean")
-          meta[k] = v;
-      }
       const { report, claimUrl, claimExpiresAt } = await intake.createReport({
         title: input.title,
         content: input.content,
         categoryId: input.categoryId,
         reporterEmail: input.reporterEmail,
         attachmentIds: input.imageIds,
-        meta
+        meta: input.meta
       });
       return {
         ...report,
@@ -314,7 +321,7 @@ function GlinkProvider({
       lastSeenVersion,
       reporterTokenStorage,
       fetchImpl,
-      channel: intakeChannel(channel)
+      channel
     }),
     [
       intakeKey,
@@ -1192,8 +1199,7 @@ function GlinkDigestView({ digest }) {
     }),
     digest.releases.flatMap(
       (release) => release.entries.map((entry) => /* @__PURE__ */ jsxs("p", { className: "glink-entry-text", children: [
-        entry.emoji,
-        " ",
+        entry.emoji && `${entry.emoji} `,
         entry.content
       ] }, entry.id))
     )
@@ -2555,7 +2561,8 @@ function GlinkReportDialog({
     }
     let created;
     try {
-      const meta = collectMeta ? collectMeta() : void 0;
+      const collected = collectMeta?.();
+      const meta = intake ? sanitizeIntakeMeta(collected) : collected;
       const ids = await flush();
       if (dialogGenRef.current !== submitGen || !mountedRef.current) return;
       created = await createRequest({
@@ -3830,11 +3837,8 @@ function GlinkUpdatesSurface({
         }
       )
     ] }) : !status ? /* @__PURE__ */ jsx9("div", { className: "glink-empty", children: "Loading\u2026" }) : tab === "changelogs" ? /* @__PURE__ */ jsxs8("div", { className: "glink-changelog-pane", children: [
-      unreadChangelogs > 0 && /* @__PURE__ */ jsxs8("div", { className: "glink-pane-bar", children: [
-        /* @__PURE__ */ jsxs8("span", { className: "glink-pane-count", children: [
-          unreadChangelogs,
-          " unread"
-        ] }),
+      (unreadChangelogs > 0 || digest) && /* @__PURE__ */ jsxs8("div", { className: "glink-pane-bar", children: [
+        /* @__PURE__ */ jsx9("span", { className: "glink-pane-count", children: unreadChangelogs > 0 ? `${unreadChangelogs} unread` : `${digest?.releaseCount} ${digest?.releaseCount === 1 ? "release" : "releases"}` }),
         /* @__PURE__ */ jsxs8(
           "button",
           {
@@ -3844,7 +3848,7 @@ function GlinkUpdatesSurface({
             }),
             children: [
               /* @__PURE__ */ jsx9(CheckCheckIcon, { size: 13 }),
-              "Mark all read"
+              unreadChangelogs > 0 ? "Mark all read" : "Dismiss"
             ]
           }
         )
@@ -4934,4 +4938,4 @@ export {
   GlinkBugReporter,
   createGlinkSpotlightCommands
 };
-//# sourceMappingURL=chunk-CZKXE257.js.map
+//# sourceMappingURL=chunk-AJ2SV6MB.js.map

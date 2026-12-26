@@ -16,6 +16,7 @@ import {
 } from "./context.js";
 import { ClaimLink } from "./Intake.js";
 import { useComposerUploads } from "./composer.js";
+import { sanitizeIntakeMeta } from "../core/intake.js";
 import type { IntakeClaimLink } from "../core/intake-types.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
 import { GlinkDesktopAuthPanel } from "./GlinkDesktopAuthPanel.js";
@@ -459,7 +460,8 @@ export function GlinkReportDialog({
 
     let created: GlinkCreatedRequest;
     try {
-      const meta = collectMeta ? collectMeta() : undefined;
+      const collected = collectMeta?.();
+      const meta = intake ? sanitizeIntakeMeta(collected) : collected;
       const ids = await flush();
       if (dialogGenRef.current !== submitGen || !mountedRef.current) return;
       created = await createRequest({

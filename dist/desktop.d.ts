@@ -1,5 +1,5 @@
-import { s as GlinkClient, a2 as GlinkVerifyStart, z as GlinkDesktopAuthConfirmInput, A as GlinkDesktopAuthSession, Q as GlinkOkResponse, D as GlinkDesktopOAuthStartResponse, C as GlinkDesktopOAuthPollResponse, O as GlinkOAuthPopupResult, f as GlinkAccountProfile, Z as GlinkTokenStorage } from './client-CQMMYuZM.js';
-export { B as GlinkDesktopAuthStartInput } from './client-CQMMYuZM.js';
+import { s as GlinkClient, a2 as GlinkVerifyStart, z as GlinkDesktopAuthConfirmInput, A as GlinkDesktopAuthSession, Q as GlinkOkResponse, D as GlinkDesktopOAuthStartResponse, C as GlinkDesktopOAuthPollResponse, O as GlinkOAuthPopupResult, f as GlinkAccountProfile, Z as GlinkTokenStorage } from './client-BouxkVEM.js';
+export { B as GlinkDesktopAuthStartInput } from './client-BouxkVEM.js';
 
 /**
  * Strictly verifies that a client implements the full `GlinkDesktopClient`

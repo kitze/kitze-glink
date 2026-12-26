@@ -196,7 +196,7 @@ function extractCssBlockTokens(css: string, blockHeader: string): Record<string,
   let m: RegExpExecArray | null;
   while ((m = re.exec(block)) !== null) {
     // Resolve the stock palette when the host supplies no overrides.
-    const name = m[1]!.replace("--glink-default-", "--glink-");
+    const name = m[1]!.replace("--glink-palette-", "--glink-");
     const value = m[2]!.trim();
     tokens[name] = value.match(/#[a-f0-9]{6}/i)?.[0] ?? value;
   }
@@ -215,7 +215,7 @@ describe("Package metadata, styles WCAG contrast, and dist bundle identity", () 
 
   it("uses neutral unread surfaces, inherited host colors and an accent dot", async () => {
     const css = await readWorkspaceFile("../../styles.css");
-    for (const selector of ['[data-glink-theme="light"]', '[data-glink-theme="dark"] {', '[data-glink-theme="auto"] {']) {
+    for (const selector of ['[data-glink-theme="light"]', '[data-glink-theme="dark"] {', '[data-glink-theme="auto"]:not(']) {
       const tokens = extractCssBlockTokens(css, selector);
       const [r, g, b] = hexToRgb(tokens["--glink-bg-unread"]!);
       expect(r).toBe(g);
@@ -227,6 +227,44 @@ describe("Package metadata, styles WCAG contrast, and dist bundle identity", () 
     expect(css).toContain("--glink-unread-dot: var(--glink-accent");
     expect(css).toContain("var(--popover,");
     expect(css).toContain("var(--border,");
+  });
+
+  it.each(["auto", "dark"])("keeps %s readable on a light host with a dark OS", async (theme) => {
+    const css = await readWorkspaceFile("../../styles.css");
+    const style = document.createElement("style");
+    const panel = document.createElement("div");
+    panel.dataset.glinkTheme = theme;
+    document.head.append(style);
+    document.body.append(panel);
+    try {
+      // jsdom does not expose a system theme. Include dark media rules in cascade order.
+      style.textContent = css;
+      const rules = Array.from(style.sheet!.cssRules);
+      const darkOS = rules.flatMap((rule) =>
+        rule instanceof CSSMediaRule && rule.conditionText.includes("prefers-color-scheme: dark")
+          ? Array.from(rule.cssRules, (inner) => inner.cssText)
+          : [rule.cssText],
+      );
+      style.textContent = "body { --popover: #ffffff; --popover-foreground: #000000; }" + darkOS.join("\n");
+      const computed = getComputedStyle(panel);
+      const token = (name: string) => computed.getPropertyValue("--glink-" + name).trim();
+      if (theme === "auto") {
+        expect(token("default-bg")).toContain("var(--popover,");
+        expect(token("default-fg")).toContain("var(--popover-foreground,");
+        expect(token("surface")).toContain("var(--glink-default-bg)");
+        expect(token("text")).toContain("var(--glink-default-fg)");
+        expect(token("default-bg-subtle")).toBe("color-mix(in srgb, var(--glink-text) 3%, var(--glink-surface))");
+        expect(token("bg-hover")).toContain("color-mix(in srgb, var(--glink-text) 6%, var(--glink-surface))");
+      } else {
+        expect(token("default-bg")).toBe("var(--glink-palette-bg)");
+        expect(token("default-fg")).toBe("var(--glink-palette-fg)");
+        expect(token("palette-bg")).toBe("#171717");
+        expect(contrastRatio(token("palette-fg"), token("bg-hover"))).toBeGreaterThan(4.5);
+      }
+    } finally {
+      panel.remove();
+      style.remove();
+    }
   });
 
   it("meets WCAG AA >= 4.5:1 normal-text contrast for badge and subtle/muted text in light and dark themes", async () => {

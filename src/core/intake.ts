@@ -26,9 +26,59 @@ export interface GlinkIntakeOptions {
   fetchImpl?: typeof fetch;
 }
 
+const INTAKE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
 export function intakeChannel(value: string = "stable"): IntakeChannel {
-  if (value === "stable" || value === "beta" || value === "alpha") return value;
-  throw new Error("Invalid Intake channel.");
+  if (typeof value !== "string" || !INTAKE_NAME.test(value)) {
+    throw new Error("Invalid Intake channel.");
+  }
+  return value;
+}
+
+// Go validates the byte length after json.Marshal, including its HTML escapes.
+export function sanitizeIntakeMeta(
+  input: Record<string, unknown> | undefined,
+  currentVersion?: string,
+): NonNullable<IntakeNewReport["meta"]> {
+  const meta: NonNullable<IntakeNewReport["meta"]> = {};
+  const encoder = new TextEncoder();
+  let bytes = 2; // JSON braces
+  let count = 0;
+
+  function add(key: string, value: unknown) {
+    if (!INTAKE_NAME.test(key) || Object.hasOwn(meta, key)) return;
+    if (
+      typeof value !== "string" &&
+      typeof value !== "boolean" &&
+      !(typeof value === "number" && Number.isFinite(value)) &&
+      value !== null
+    )
+      return;
+    // The limit counts Unicode code points, not UTF-16 code units.
+    const scalar =
+      typeof value === "string"
+        ? Array.from(value.slice(0, 1000)).slice(0, 500).join("")
+        : value;
+    const encoded = JSON.stringify(scalar).replace(
+      /[<>&\u2028\u2029]/g,
+      "\\u0000",
+    );
+    const size =
+      key.length + 3 + encoder.encode(encoded).length + (count ? 1 : 0);
+    if (bytes + size > 4096) return;
+    bytes += size;
+    meta[key] = scalar;
+    count++;
+  }
+
+  if (currentVersion) add("appVersion", currentVersion);
+  if (input) {
+    for (const key of Object.keys(input)) {
+      if (count === 32) break;
+      add(key, input[key]);
+    }
+  }
+  return meta;
 }
 
 export const GLINK_INTAKE_MAX_BYTES = 5 * 1024 * 1024;
@@ -52,8 +102,8 @@ function reporterToken(storage: IntakeTokenStore) {
     // Keep synchronous storage read and initialization in the same turn.
     const value = storage.get();
     const saved =
-      typeof value === "string" || value === null ? value : await value;
-    if (saved !== null) {
+      typeof value === "string" || value == null ? value : await value;
+    if (saved != null) {
       if (!/^[!-~]{32,256}$/.test(saved)) throw new Error();
       return saved;
     }
@@ -66,9 +116,24 @@ function reporterToken(storage: IntakeTokenStore) {
   }
   async function initialize(): Promise<string> {
     // Serialize first use across tabs and Electron windows when available.
-    return globalThis.navigator?.locks
-      ? navigator.locks.request("glink-reporter", load)
-      : load();
+    let entered = false;
+    try {
+      if (globalThis.navigator?.locks) {
+        return await navigator.locks.request("glink-reporter", () => {
+          entered = true;
+          return load();
+        });
+      }
+    } catch (error) {
+      // Only a denied lock may fall back. Never retry a failed storage operation.
+      if (
+        entered ||
+        (error as { name?: string } | null)?.name !== "SecurityError"
+      ) {
+        throw error;
+      }
+    }
+    return load();
   }
   return () =>
     (pending ??= initialize().catch(() => {
@@ -268,7 +333,12 @@ export function createGlinkIntakeClient(options: GlinkIntakeOptions) {
     async getAttachment(id: string, signal?: AbortSignal) {
       return (await send("/attachments/" + pathId(id), { signal })).blob();
     },
-    async createReport(report: IntakeNewReport, signal?: AbortSignal) {
+    async createReport(
+      report: Omit<IntakeNewReport, "meta"> & {
+        meta?: Record<string, unknown>;
+      },
+      signal?: AbortSignal,
+    ) {
       if (
         report.title.length > 200 ||
         report.content.length > 10_000 ||
@@ -276,7 +346,15 @@ export function createGlinkIntakeClient(options: GlinkIntakeOptions) {
       ) {
         throw new Error("Report exceeds Intake limits.");
       }
-      const body = JSON.stringify({ ...report, ...(await proof(signal)) });
+      const meta =
+        report.meta || currentVersion
+          ? sanitizeIntakeMeta(report.meta, currentVersion)
+          : undefined;
+      const body = JSON.stringify({
+        ...report,
+        meta,
+        ...(await proof(signal)),
+      });
       return json<{ report: IntakeReport } & IntakeClaimLink>("/reports", {
         method: "POST",
         body,

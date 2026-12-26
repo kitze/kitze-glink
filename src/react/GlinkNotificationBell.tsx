@@ -893,10 +893,12 @@ function GlinkUpdatesSurface({
           <div className="glink-empty">Loading…</div>
         ) : tab === "changelogs" ? (
           <div className="glink-changelog-pane">
-            {unreadChangelogs > 0 && (
+            {(unreadChangelogs > 0 || digest) && (
               <div className="glink-pane-bar">
                 <span className="glink-pane-count">
-                  {unreadChangelogs} unread
+                  {unreadChangelogs > 0
+                    ? `${unreadChangelogs} unread`
+                    : `${digest?.releaseCount} ${digest?.releaseCount === 1 ? "release" : "releases"}`}
                 </span>
                 <button
                   type="button"
@@ -904,7 +906,7 @@ function GlinkUpdatesSurface({
                   onClick={() => void markAllChangelogsRead().catch(() => {})}
                 >
                   <CheckCheckIcon size={13} />
-                  Mark all read
+                  {unreadChangelogs > 0 ? "Mark all read" : "Dismiss"}
                 </button>
               </div>
             )}

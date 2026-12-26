@@ -4,11 +4,7 @@ import {
   intakeChannel,
   type GlinkIntakeOptions,
 } from "./intake.js";
-import type {
-  IntakeComment,
-  IntakeNewReport,
-  IntakeReport,
-} from "./intake-types.js";
+import type { IntakeComment, IntakeReport } from "./intake-types.js";
 import type {
   GlinkComment,
   GlinkListChangelogsOptions,
@@ -71,7 +67,8 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
   const intake = createGlinkIntakeClient(options);
   const memory = new Map<string, string>();
   const prefix = `glink:news:${intake.baseUrl}:${options.intakeKey.slice(-16)}:`;
-  let active = "";
+  let active = scope().key;
+  const dismissed = new Set<string>();
   let statusSequence = 0;
   let checkedAt: string | undefined;
   let repliesCheckedAt: string | undefined;
@@ -98,13 +95,30 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
     const app = opts?.app ?? options.appSlug;
     return { channel, app, key: channel + ":" + (app ?? "") };
   }
+  function seedVersion(key: string) {
+    const { currentVersion, lastSeenVersion } = options;
+    if (
+      currentVersion &&
+      lastSeenVersion === undefined &&
+      !read(key + ":version")
+    ) {
+      save(key + ":version", currentVersion);
+    }
+  }
+
+  // Capture the first installed build even if the user never opens the bell.
+  seedVersion(active);
+
   async function list(opts?: GlinkListChangelogsOptions) {
     const { channel, app, key } = scope(opts);
     const counts = () => ({
       unseenCount: 0,
       unreadCount: key === active ? unreadCount : 0,
     });
-    if (options.currentVersion || options.lastSeenVersion) {
+    if (
+      !dismissed.has(key) &&
+      (options.currentVersion || options.lastSeenVersion)
+    ) {
       const from = options.lastSeenVersion ?? read(key + ":version");
       const digest = await intake.getDigest(
         from,
@@ -114,14 +128,14 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
         opts?.signal,
       );
       if (
-        key === active &&
-        options.currentVersion &&
-        options.lastSeenVersion === undefined &&
-        !opts?.signal?.aborted
+        digest.direction === "upgrade" &&
+        digest.releaseCount > 0 &&
+        (Object.values(digest.groups).some((items) => items.length > 0) ||
+          digest.releases.some((release) => release.entries.length > 0))
       ) {
-        save(key + ":version", options.currentVersion);
+        return { ...counts(), changelogs: [], digest };
       }
-      return { ...counts(), changelogs: [], digest };
+      // The badge can include releases newer than the running build.
     }
     const { changelogs } = await intake.getChangelogs({
       channel,
@@ -152,6 +166,7 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
         checkedAt = undefined;
         unreadCount = 0;
         active = key;
+        seedVersion(active);
       }
       const since = read(key);
       const replySince = read("replies");
@@ -188,6 +203,10 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
     async markChangelogsRead(ids) {
       if (ids) return unsupported();
       if (checkedAt) save(active, checkedAt);
+      if (options.currentVersion && options.lastSeenVersion === undefined) {
+        save(active + ":version", options.currentVersion);
+      }
+      dismissed.add(active);
       const count = unreadCount;
       unreadCount = 0;
       return { ok: true, count };
@@ -221,24 +240,13 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
       };
     },
     async createRequest(input) {
-      const meta: IntakeNewReport["meta"] = {};
-      if (options.currentVersion) meta.appVersion = options.currentVersion;
-      for (const [k, v] of Object.entries(input.meta ?? {})) {
-        if (
-          v === null ||
-          typeof v === "number" ||
-          typeof v === "string" ||
-          typeof v === "boolean"
-        )
-          meta[k] = v;
-      }
       const { report, claimUrl, claimExpiresAt } = await intake.createReport({
         title: input.title,
         content: input.content,
         categoryId: input.categoryId,
         reporterEmail: input.reporterEmail,
         attachmentIds: input.imageIds,
-        meta,
+        meta: input.meta,
       });
       return {
         ...report,

@@ -1352,7 +1352,12 @@ export class GlinkStore {
       this.commitChangelogOpToConfirmed(op);
       this.changelogsMutationRev++;
       this.statusMutationRev++;
-      this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
+      this.setSnapshot((curr) => {
+        const next = this.recomputeChangelogsSnapshot(curr);
+        return this.client.intake && curr.digest && !ids
+          ? { ...next, digest: undefined, changelogsLoaded: false }
+          : next;
+      });
     } catch (err) {
       if (!this.destroyed && scopeSeq === this.changelogsSeq) {
         this.pendingChangelogOps = this.pendingChangelogOps.filter(

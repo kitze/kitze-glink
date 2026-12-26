@@ -35,6 +35,7 @@ function mockClient(storage: IntakeTokenStore = mockStorage()) {
       return json({ attachment: { id: "file" } });
     if (url.pathname.endsWith("/attachments/file"))
       return new Response("bytes");
+    if (url.pathname.endsWith("/changelogs")) return json({ changelogs: [] });
     if (url.pathname.endsWith("/reports"))
       return json({
         report: { id: "r" },
@@ -72,10 +73,15 @@ describe("Intake v1", () => {
     expect(digest[1]!).toBeLessThan(128);
     expect(solution).toBe("59");
   });
-  it("rejects expired, unsupported and cancelled challenges", async () => {
-    await expect(
-      solveGlinkPow({ ...challenge, expiresAt: "2001-01-01T00:00:00Z" }),
-    ).rejects.toThrow("expired");
+  it("uses elapsed time even when the device clock is ahead of the server", async () => {
+    const skewed = { ...challenge, expiresAt: "2001-01-01T00:00:00Z" };
+    await expect(solveGlinkPow(skewed)).resolves.toBe("59");
+    const now = vi.fn().mockReturnValueOnce(42).mockReturnValue(300_042);
+    vi.stubGlobal("performance", { now });
+    await expect(solveGlinkPow(skewed)).rejects.toThrow("expired");
+  });
+
+  it("rejects unsupported and cancelled challenges", async () => {
     await expect(
       solveGlinkPow({ ...challenge, difficultyBits: 32 }),
     ).rejects.toThrow("Unsupported");
@@ -118,6 +124,91 @@ describe("Intake v1", () => {
     expect(storage.set).toHaveBeenCalledTimes(1);
     expect(storage.get).toHaveBeenCalledTimes(2);
   });
+  it("initializes missing storage when the browser denies Web Locks", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValue(new DOMException("Denied", "SecurityError"));
+    vi.stubGlobal("navigator", { locks: { request } });
+    const set = vi.fn();
+    const { client } = mockClient({ get: async () => undefined, set });
+    await Promise.all([client.getReports(), client.getStatus()]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not mistake storage SecurityError for a denied lock", async () => {
+    const request = (_: string, load: () => Promise<string>) => load();
+    vi.stubGlobal("navigator", { locks: { request } });
+    const storage = mockStorage();
+    storage.get.mockRejectedValueOnce(
+      new DOMException("Locked", "SecurityError"),
+    );
+    const { client } = mockClient(storage);
+    await expect(client.getReports()).rejects.toThrow("storage unavailable");
+    expect(storage.get).toHaveBeenCalledTimes(1);
+    expect(storage.set).not.toHaveBeenCalled();
+  });
+
+  it("drops invalid metadata keys and preserves appVersion within 32 flat values", async () => {
+    const { calls, fetchImpl } = mockClient();
+    const client = createIntakeAdapter({
+      intakeKey,
+      currentVersion: "1.2.3",
+      reporterTokenStorage: mockStorage(),
+      fetchImpl,
+    });
+    const meta = {
+      _internal: true,
+      "bad key": "no",
+      ["k".repeat(65)]: 2,
+      nested: { a: 1 },
+      nan: NaN,
+      missing: undefined,
+      appVersion: "wrong",
+      name: "🍒".repeat(501),
+      "good.key-A_1": true,
+      nil: null,
+      count: 0,
+      ...Object.fromEntries(
+        Array.from({ length: 40 }, (_, i) => ["key" + i, i]),
+      ),
+    };
+    await client.createRequest({ title: "Crash", content: "Steps", meta });
+    const sent = JSON.parse(String(calls.at(-1)!.init.body)).meta;
+    expect(Object.keys(sent)).toHaveLength(32);
+    expect(sent).toMatchObject({
+      appVersion: "1.2.3",
+      name: "🍒".repeat(500),
+      "good.key-A_1": true,
+      nil: null,
+      count: 0,
+      key26: 26,
+    });
+    expect(
+      Object.keys(sent).every((key) =>
+        /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(key),
+      ),
+    ).toBe(true);
+    expect(sent).not.toHaveProperty("nested");
+    expect(sent).not.toHaveProperty("nan");
+  });
+
+  it("budgets UTF-8 bytes including Go JSON escapes before solving the proof", async () => {
+    const { calls, client } = mockClient();
+    const meta = {
+      html: "<&>".repeat(150),
+      extra: "🚀".repeat(400),
+      small: "ok",
+    };
+    await client.createReport({ title: "Crash", content: "Steps", meta });
+    const sent = JSON.parse(String(calls.at(-1)!.init.body)).meta;
+    expect(sent).toEqual({ html: meta.html, small: "ok" });
+    const bytes = new TextEncoder().encode(
+      JSON.stringify(sent).replace(/[<>&]/g, "xxxxxx"),
+    );
+    expect(bytes.length).toBeLessThanOrEqual(4096);
+  });
+
   it("caps files before requesting proof and spends separate proofs for upload and report", async () => {
     const { client, calls } = mockClient();
     await expect(
@@ -196,32 +287,45 @@ describe("Intake v1", () => {
       ),
     ).toBe(true);
   });
-  it.each(["stable", "beta", "alpha"] as const)(
-    "sends %s and app on status, list and digest",
-    async (channel) => {
-      const { calls, fetchImpl } = mockClient();
-      const client = createGlinkIntakeClient({
-        intakeKey,
-        fetchImpl,
-        reporterTokenStorage: mockStorage(),
-        baseOrigin: "https://test.example/",
-        channel,
-        appSlug: "mac",
-        currentVersion: "15.0.0",
-        lastSeenVersion: "5.0.0",
-      });
-      await client.getStatus({ since: "2026-01-01T00:00:00Z" });
-      await client.getChangelogs();
-      await client.getDigest();
-      for (const { url } of calls) {
-        expect(url.origin).toBe("https://test.example");
-        expect(url.searchParams.get("app")).toBe("mac");
-        expect(url.searchParams.get("channel")).toBe(channel);
-      }
-      expect(calls[2]!.url.searchParams.get("fromVersion")).toBe("5.0.0");
-      expect(calls[2]!.url.searchParams.get("toVersion")).toBe("15.0.0");
-    },
-  );
+  it.each([
+    "stable",
+    "beta",
+    "alpha",
+    "prod",
+    "production",
+    "release",
+    "rc",
+    "release-candidate",
+    "preview",
+    "canary",
+    "nightly",
+    "dev",
+    "all",
+    "Team_1.2-rc",
+    "x".repeat(64),
+  ])("sends %s and app on status, list and digest", async (channel) => {
+    const { calls, fetchImpl } = mockClient();
+    const client = createGlinkIntakeClient({
+      intakeKey,
+      fetchImpl,
+      reporterTokenStorage: mockStorage(),
+      baseOrigin: "https://test.example/",
+      channel,
+      appSlug: "mac",
+      currentVersion: "15.0.0",
+      lastSeenVersion: "5.0.0",
+    });
+    await client.getStatus({ since: "2026-01-01T00:00:00Z" });
+    await client.getChangelogs();
+    await client.getDigest();
+    for (const { url } of calls) {
+      expect(url.origin).toBe("https://test.example");
+      expect(url.searchParams.get("app")).toBe("mac");
+      expect(url.searchParams.get("channel")).toBe(channel);
+    }
+    expect(calls[2]!.url.searchParams.get("fromVersion")).toBe("5.0.0");
+    expect(calls[2]!.url.searchParams.get("toVersion")).toBe("15.0.0");
+  });
   it("defaults all queries to stable, leaves out initial fromVersion and rejects unsafe origins", async () => {
     const { calls, client } = mockClient();
     await client.getStatus();
@@ -237,9 +341,17 @@ describe("Intake v1", () => {
     expect(() =>
       createGlinkIntakeClient({ intakeKey, baseOrigin: "http://example.org" }),
     ).toThrow();
-    expect(() =>
-      createGlinkIntakeClient({ intakeKey, channel: "all" as "alpha" }),
-    ).toThrow();
+    for (const channel of [
+      "",
+      "../admin",
+      "alpha&app=desktop",
+      "_bad",
+      "x".repeat(65),
+    ]) {
+      expect(() => createGlinkIntakeClient({ intakeKey, channel })).toThrow(
+        "Invalid Intake channel",
+      );
+    }
   });
   it("advances only explicitly acknowledged cursors and preserves reply counts", async () => {
     const first = "2026-01-01T00:00:00Z";
@@ -298,7 +410,7 @@ describe("Intake v1", () => {
     ]);
     store.destroy();
   });
-  it("persists a version per build channel after the first news fetch", async () => {
+  it("seeds the installed version per channel before any news fetch", async () => {
     const slots = new Map<string, string>();
     vi.stubGlobal("localStorage", {
       getItem: (k: string) => slots.get(k) ?? null,
@@ -323,7 +435,7 @@ describe("Intake v1", () => {
     const ranges = calls
       .filter((c) => c.url.pathname.endsWith("/digest"))
       .map(({ url }) => url.searchParams.get("fromVersion"));
-    expect(ranges).toEqual([null, "1.0.0", null]);
+    expect(ranges).toEqual(["1.0.0", "1.0.0", "3.0.0"]);
   });
   it("preserves rate-limit metadata without reflecting credentials in errors", async () => {
     const client = createGlinkIntakeClient({

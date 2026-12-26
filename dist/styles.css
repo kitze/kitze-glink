@@ -4,18 +4,18 @@
 [data-glink-theme="auto"],
 [data-glink-theme="light"] {
   --glink-default-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif);
-  --glink-default-bg: var(--popover, #ffffff);
-  --glink-default-bg-subtle: var(--muted, #f8f8f8);
+  --glink-palette-bg: #ffffff;
+  --glink-palette-bg-subtle: #f8f8f8;
   --glink-bg-hover: #f2f2f2;
-  --glink-bg-active: #e8e8ee;
+  --glink-bg-active: #e8e8e8;
   --glink-bg-unread: var(--glink-bg-subtle, var(--glink-default-bg-subtle));
-  --glink-default-fg: var(--popover-foreground, #111114);
-  --glink-default-fg-muted: var(--muted-foreground, #5b5b66);
+  --glink-palette-fg: #111114;
+  --glink-palette-fg-muted: #5b5b66;
   --glink-fg-subtle: #666670;
-  --glink-default-border: var(--border, #e5e5e5);
+  --glink-palette-border: #e5e5e5;
   --glink-border-strong: #d2d2d2;
-  --glink-default-accent: var(--primary, #18181b);
-  --glink-default-accent-fg: var(--primary-foreground, #ffffff);
+  --glink-palette-accent: #18181b;
+  --glink-palette-accent-fg: #ffffff;
   --glink-accent-soft: rgba(24, 24, 27, 0.08);
   --glink-badge-bg: #dc2626;
   --glink-badge-fg: #ffffff;
@@ -35,19 +35,19 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  [data-glink-theme="auto"] {
-    --glink-default-bg: var(--popover, #171717);
-    --glink-default-bg-subtle: var(--muted, #1e1e1e);
+  [data-glink-theme="auto"]:not(:where(.light *, [data-theme="light"] *)) {
+    --glink-palette-bg: #171717;
+    --glink-palette-bg-subtle: #1e1e1e;
     --glink-bg-hover: #262626;
-    --glink-bg-active: #2c2c35;
+    --glink-bg-active: #303030;
     --glink-bg-unread: var(--glink-bg-subtle, var(--glink-default-bg-subtle));
-    --glink-default-fg: var(--popover-foreground, #f4f4f6);
-    --glink-default-fg-muted: var(--muted-foreground, #aeaebc);
+    --glink-palette-fg: #f4f4f6;
+    --glink-palette-fg-muted: #aeaebc;
     --glink-fg-subtle: #9494a3;
-    --glink-default-border: var(--border, #303030);
+    --glink-palette-border: #303030;
     --glink-border-strong: #424242;
-    --glink-default-accent: var(--primary, #f4f4f6);
-    --glink-default-accent-fg: var(--primary-foreground, #111114);
+    --glink-palette-accent: #f4f4f6;
+    --glink-palette-accent-fg: #111114;
     --glink-accent-soft: rgba(244, 244, 246, 0.1);
     --glink-badge-bg: #dc2626;
     --glink-badge-fg: #ffffff;
@@ -63,21 +63,20 @@
   }
 }
 
-.dark [data-glink-theme="auto"],
-[data-theme="dark"] [data-glink-theme="auto"],
+:where(.dark, [data-theme="dark"]) [data-glink-theme="auto"],
 [data-glink-theme="dark"] {
-  --glink-default-bg: var(--popover, #171717);
-  --glink-default-bg-subtle: var(--muted, #1e1e1e);
+  --glink-palette-bg: #171717;
+  --glink-palette-bg-subtle: #1e1e1e;
   --glink-bg-hover: #262626;
-  --glink-bg-active: #2c2c35;
+  --glink-bg-active: #303030;
   --glink-bg-unread: var(--glink-bg-subtle, var(--glink-default-bg-subtle));
-  --glink-default-fg: var(--popover-foreground, #f4f4f6);
-  --glink-default-fg-muted: var(--muted-foreground, #aeaebc);
+  --glink-palette-fg: #f4f4f6;
+  --glink-palette-fg-muted: #aeaebc;
   --glink-fg-subtle: #9494a3;
-  --glink-default-border: var(--border, #303030);
+  --glink-palette-border: #303030;
   --glink-border-strong: #424242;
-  --glink-default-accent: var(--primary, #f4f4f6);
-  --glink-default-accent-fg: var(--primary-foreground, #111114);
+  --glink-palette-accent: #f4f4f6;
+  --glink-palette-accent-fg: #111114;
   --glink-accent-soft: rgba(244, 244, 246, 0.1);
   --glink-badge-bg: #dc2626;
   --glink-badge-fg: #ffffff;
@@ -90,6 +89,38 @@
   --glink-ring: var(--glink-border-strong);
   --glink-overlay: rgba(0, 0, 0, 0.65);
   --glink-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+/* Explicit themes use a complete palette even inside an opposite-theme host. */
+[data-glink-theme="light"],
+[data-glink-theme="dark"] {
+  --glink-default-bg: var(--glink-palette-bg);
+  --glink-default-bg-subtle: var(--glink-palette-bg-subtle);
+  --glink-default-fg: var(--glink-palette-fg);
+  --glink-default-fg-muted: var(--glink-palette-fg-muted);
+  --glink-default-border: var(--glink-palette-border);
+  --glink-default-accent: var(--glink-palette-accent);
+  --glink-default-accent-fg: var(--glink-palette-accent-fg);
+}
+
+/* Derive interaction colors from the same surface and text as the host.
+   Its palette may differ from the OS even without a theme class. */
+:root:not([data-glink-theme]),
+[data-glink-theme="auto"] {
+  --glink-default-bg: var(--popover, var(--background, var(--glink-palette-bg)));
+  --glink-default-fg: var(--popover-foreground, var(--foreground, var(--glink-palette-fg)));
+  --glink-surface: var(--glink-bg, var(--glink-default-bg));
+  --glink-text: var(--glink-fg, var(--glink-default-fg));
+  --glink-default-bg-subtle: color-mix(in srgb, var(--glink-text) 3%, var(--glink-surface));
+  --glink-default-fg-muted: var(--muted-foreground, color-mix(in srgb, var(--glink-text) 70%, var(--glink-surface)));
+  --glink-default-border: var(--border, color-mix(in srgb, var(--glink-text) 12%, var(--glink-surface)));
+  --glink-default-accent: var(--primary, var(--glink-text));
+  --glink-default-accent-fg: var(--primary-foreground, var(--glink-surface));
+  --glink-bg-hover: color-mix(in srgb, var(--glink-text) 6%, var(--glink-surface));
+  --glink-bg-active: color-mix(in srgb, var(--glink-text) 10%, var(--glink-surface));
+  --glink-fg-subtle: color-mix(in srgb, var(--glink-text) 65%, var(--glink-surface));
+  --glink-border-strong: color-mix(in srgb, var(--glink-text) 22%, var(--glink-surface));
+  --glink-accent-soft: color-mix(in srgb, var(--glink-text) 8%, transparent);
 }
 
 .glink-sr-only {

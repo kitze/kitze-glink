@@ -191,7 +191,8 @@ export function GlinkDigestView({ digest }: { digest: IntakeDigest }) {
       {digest.releases.flatMap((release) =>
         release.entries.map((entry) => (
           <p className="glink-entry-text" key={entry.id}>
-            {entry.emoji} {entry.content}
+            {entry.emoji && `${entry.emoji} `}
+            {entry.content}
           </p>
         )),
       )}

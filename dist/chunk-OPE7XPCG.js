@@ -1007,7 +1007,10 @@ var GlinkStore = class {
       this.commitChangelogOpToConfirmed(op);
       this.changelogsMutationRev++;
       this.statusMutationRev++;
-      this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
+      this.setSnapshot((curr) => {
+        const next = this.recomputeChangelogsSnapshot(curr);
+        return this.client.intake && curr.digest && !ids ? { ...next, digest: void 0, changelogsLoaded: false } : next;
+      });
     } catch (err) {
       if (!this.destroyed && scopeSeq === this.changelogsSeq) {
         this.pendingChangelogOps = this.pendingChangelogOps.filter(
@@ -1991,16 +1994,16 @@ function createGlinkStore(options) {
 
 // src/core/pow.ts
 async function solveGlinkPow(challenge, signal) {
-  const { nonce, difficultyBits, algorithm, inputFormat, expiresAt } = challenge;
+  const { nonce, difficultyBits, algorithm, inputFormat } = challenge;
   if (!nonce || !Number.isInteger(difficultyBits) || difficultyBits < 0 || difficultyBits > 18 || algorithm && algorithm !== "sha256-leading-zero-bits" || inputFormat && inputFormat !== "<nonce>:<solution>") {
     throw new Error("Unsupported Intake challenge.");
   }
-  const deadline = expiresAt ? Date.parse(expiresAt) : Date.now() + 3e5;
+  const deadline = performance.now() + 3e5;
   const encoder = new TextEncoder();
   const batch = 256;
   const whole = Math.floor(difficultyBits / 8);
   const remaining = difficultyBits % 8;
-  for (let start = 0; Date.now() < deadline; start += batch) {
+  for (let start = 0; performance.now() < deadline; start += batch) {
     signal?.throwIfAborted();
     const hashes = await Promise.all(
       Array.from(
@@ -2012,6 +2015,7 @@ async function solveGlinkPow(challenge, signal) {
       )
     );
     signal?.throwIfAborted();
+    if (performance.now() >= deadline) break;
     const index = hashes.findIndex((hash) => {
       const bytes = new Uint8Array(hash);
       for (let i = 0; i < whole; i++) if (bytes[i] !== 0) return false;
@@ -2023,9 +2027,41 @@ async function solveGlinkPow(challenge, signal) {
 }
 
 // src/core/intake.ts
+var INTAKE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 function intakeChannel(value = "stable") {
-  if (value === "stable" || value === "beta" || value === "alpha") return value;
-  throw new Error("Invalid Intake channel.");
+  if (typeof value !== "string" || !INTAKE_NAME.test(value)) {
+    throw new Error("Invalid Intake channel.");
+  }
+  return value;
+}
+function sanitizeIntakeMeta(input, currentVersion) {
+  const meta = {};
+  const encoder = new TextEncoder();
+  let bytes = 2;
+  let count = 0;
+  function add(key, value) {
+    if (!INTAKE_NAME.test(key) || Object.hasOwn(meta, key)) return;
+    if (typeof value !== "string" && typeof value !== "boolean" && !(typeof value === "number" && Number.isFinite(value)) && value !== null)
+      return;
+    const scalar = typeof value === "string" ? Array.from(value.slice(0, 1e3)).slice(0, 500).join("") : value;
+    const encoded = JSON.stringify(scalar).replace(
+      /[<>&\u2028\u2029]/g,
+      "\\u0000"
+    );
+    const size = key.length + 3 + encoder.encode(encoded).length + (count ? 1 : 0);
+    if (bytes + size > 4096) return;
+    bytes += size;
+    meta[key] = scalar;
+    count++;
+  }
+  if (currentVersion) add("appVersion", currentVersion);
+  if (input) {
+    for (const key of Object.keys(input)) {
+      if (count === 32) break;
+      add(key, input[key]);
+    }
+  }
+  return meta;
 }
 var GLINK_INTAKE_MAX_BYTES = 5 * 1024 * 1024;
 function validateIntakeFile(file) {
@@ -2040,8 +2076,8 @@ function reporterToken(storage) {
   let pending;
   async function load() {
     const value = storage.get();
-    const saved = typeof value === "string" || value === null ? value : await value;
-    if (saved !== null) {
+    const saved = typeof value === "string" || value == null ? value : await value;
+    if (saved != null) {
       if (!/^[!-~]{32,256}$/.test(saved)) throw new Error();
       return saved;
     }
@@ -2054,7 +2090,20 @@ function reporterToken(storage) {
     return token;
   }
   async function initialize() {
-    return globalThis.navigator?.locks ? navigator.locks.request("glink-reporter", load) : load();
+    let entered = false;
+    try {
+      if (globalThis.navigator?.locks) {
+        return await navigator.locks.request("glink-reporter", () => {
+          entered = true;
+          return load();
+        });
+      }
+    } catch (error) {
+      if (entered || error?.name !== "SecurityError") {
+        throw error;
+      }
+    }
+    return load();
   }
   return () => pending ??= initialize().catch(() => {
     pending = void 0;
@@ -2214,7 +2263,12 @@ function createGlinkIntakeClient(options) {
       if (report.title.length > 200 || report.content.length > 1e4 || (report.attachmentIds?.length ?? 0) > 5) {
         throw new Error("Report exceeds Intake limits.");
       }
-      const body = JSON.stringify({ ...report, ...await proof(signal) });
+      const meta = report.meta || currentVersion ? sanitizeIntakeMeta(report.meta, currentVersion) : void 0;
+      const body = JSON.stringify({
+        ...report,
+        meta,
+        ...await proof(signal)
+      });
       return json("/reports", {
         method: "POST",
         body,
@@ -2262,8 +2316,9 @@ export {
   createGlinkStore,
   solveGlinkPow,
   intakeChannel,
+  sanitizeIntakeMeta,
   GLINK_INTAKE_MAX_BYTES,
   validateIntakeFile,
   createGlinkIntakeClient
 };
-//# sourceMappingURL=chunk-JUEQDGFQ.js.map
+//# sourceMappingURL=chunk-OPE7XPCG.js.map

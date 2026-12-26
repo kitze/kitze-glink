@@ -8,8 +8,7 @@ export async function solveGlinkPow(
   challenge: Challenge,
   signal?: AbortSignal,
 ): Promise<string> {
-  const { nonce, difficultyBits, algorithm, inputFormat, expiresAt } =
-    challenge;
+  const { nonce, difficultyBits, algorithm, inputFormat } = challenge;
   if (
     !nonce ||
     !Number.isInteger(difficultyBits) ||
@@ -20,12 +19,13 @@ export async function solveGlinkPow(
   ) {
     throw new Error("Unsupported Intake challenge.");
   }
-  const deadline = expiresAt ? Date.parse(expiresAt) : Date.now() + 300_000;
+  // Server timestamps cannot be compared to a potentially skewed device clock.
+  const deadline = performance.now() + 300_000;
   const encoder = new TextEncoder();
   const batch = 256;
   const whole = Math.floor(difficultyBits / 8);
   const remaining = difficultyBits % 8;
-  for (let start = 0; Date.now() < deadline; start += batch) {
+  for (let start = 0; performance.now() < deadline; start += batch) {
     signal?.throwIfAborted();
     const hashes = await Promise.all(
       Array.from({ length: batch }, (_, i) =>
@@ -36,6 +36,7 @@ export async function solveGlinkPow(
       ),
     );
     signal?.throwIfAborted();
+    if (performance.now() >= deadline) break;
     const index = hashes.findIndex((hash) => {
       const bytes = new Uint8Array(hash);
       for (let i = 0; i < whole; i++) if (bytes[i] !== 0) return false;

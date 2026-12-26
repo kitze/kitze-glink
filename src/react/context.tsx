@@ -29,7 +29,7 @@ import type {
 } from "../core/types.js";
 
 import { createIntakeAdapter } from "../core/intake-adapter.js";
-import { intakeChannel, type GlinkIntakeOptions } from "../core/intake.js";
+import type { GlinkIntakeOptions } from "../core/intake.js";
 
 export type GlinkThemeMode = "light" | "dark" | "auto";
 
@@ -111,7 +111,7 @@ export function GlinkProvider({
             lastSeenVersion,
             reporterTokenStorage,
             fetchImpl,
-            channel: intakeChannel(channel),
+            channel,
           }),
     [
       intakeKey,

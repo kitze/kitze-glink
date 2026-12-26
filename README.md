@@ -197,18 +197,17 @@ import "@kitze/glink/styles.css";
   channel="stable"
   appSlug="desktop"
   currentVersion={runningVersion}
-  lastSeenVersion={previousVersion}
 >
   <GlinkNotificationBell requestsHelpText="Reports from this installation" />
 </GlinkProvider>
 ```
 
 - `baseOrigin` defaults to `https://glink.so`. Use a project intake key only. Direct mode omits cookies, ignores BFF headers and rejects redirects.
-- A 256-bit random reporter token gives access to this installation's private reports. Losing it loses access to unclaimed reports. Browser storage is readable by scripts on your origin. In Electron, pass a stable `reporterTokenStorage` adapter backed by main-process `safeStorage` and an `openExternalUrl` callback. Its `get()` returns a string or `null` for a new installation. Its `set(token)` persists the string. Both can be async. Throw on storage errors. Never log tokens or claim links.
+- A 256-bit random reporter token gives access to this installation's private reports. Losing it loses access to unclaimed reports. Browser storage is readable by scripts on your origin. In Electron, pass a stable `reporterTokenStorage` adapter backed by main-process `safeStorage` and an `openExternalUrl` callback. Its `get()` returns the stored string, or `null` or `undefined` for a new installation. Its `set(token)` persists the string. Both can be async. Throw on storage errors. Never log tokens or claim links.
 - Email is optional. Anyone who can read that inbox can claim the emailed report. The in-app link works once for one hour. Reissue it in the thread. Reports remain accessible after claiming.
 - Files stay local until submission. Attach up to five PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM files, each up to 5 MiB. The client solves a fresh Web Crypto challenge per upload and per report. Private attachment bytes are fetched by ID using both headers.
-- Status, list and digest always send a channel. Stable includes stable releases only. Beta also includes stable. Alpha includes all three. The server applies release classification and version ordering. Use `appSlug` to scope all three calls.
-- With `currentVersion`, the bell shows a combined digest. Omit `lastSeenVersion` to let the provider remember the version locally per scope. Pass an empty string on a first install if managing the previous version yourself. Initial, same-version and downgrade responses have no history. Omit both versions for a release list.
+- Status, list and digest always send a channel. Stable includes stable releases only. Beta also includes stable. Alpha includes all three. The server also accepts aliases such as `production`, `rc` and `nightly`, `all` for every release, and custom channel slugs. It applies release classification and version ordering. Use `appSlug` to scope all three calls.
+- With `currentVersion`, the provider records the first installed version per channel and app at startup. An upgrade digest survives reloads until **Mark all read** or **Dismiss**. If the digest has no changes, the bell shows the channel release list, including any newer releases. Supply `lastSeenVersion` only if your host manages the previous version itself.
 - The provider seeds unread cursors from the first status response. Opening the bell never clears unread counts. Use **Mark all read** for releases or **Mark replies read** for owner replies. Intake has no per-item read mutations, close/reopen or BFF account actions.
 
 ### Intake without React
@@ -233,7 +232,7 @@ Use `getCategories()`, `getReports({ cursor })`, `createClaimLink(id)`, `uploadA
 
 Remove local bell patches when upgrading. The bell includes the Updates and feedback title and accessible label, My requests tab, optional `requestsHelpText`, signed-out footer handling and desktop OTP focus. The desktop auth panel accepts `initialEmail`. Existing BFF and desktop providers keep their authentication flow. Their status and changelog GETs now include `channel` (default `stable`). Forward channel, app and visibility mode in the BFF.
 
-The popover uses neutral unread surfaces, an accent dot and hairline borders. Set `--glink-bg`, `--glink-bg-subtle`, `--glink-fg`, `--glink-border` and `--glink-accent` on a shared ancestor of the trigger and portal. The default palette also reads host color values such as `--popover`, `--popover-foreground`, `--muted`, `--border` and `--primary`.
+The popover uses neutral unread surfaces, an accent dot and hairline borders. Set `--glink-bg`, `--glink-bg-subtle`, `--glink-fg`, `--glink-border` and `--glink-accent` on a shared ancestor of the trigger and portal. In `auto` mode, hover colors follow the host surface and text. Explicit light and dark themes use their own palettes. Only `auto` reads generic host color values such as `--popover`, `--popover-foreground`, `--border` and `--primary`.
 
 ## Quick Start: Zero-Backend Bug Reporter
 

@@ -137,9 +137,161 @@ function fixture(locked = false) {
 }
 
 describe("Direct mode", () => {
+  it.each(["current", "initial", "downgrade", "upgrade"] as const)(
+    "shows newer channel releases under an unread badge when the %s digest is empty",
+    async (direction) => {
+      const paths: string[] = [];
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        paths.push(
+          url.pathname.slice("/api/intake/v1".length) +
+            "?" +
+            url.searchParams.get("channel") +
+            "/" +
+            url.searchParams.get("app"),
+        );
+        if (url.pathname.endsWith("/status"))
+          return Response.json({
+            checkedAt: "2026-03-01T00:00:00Z",
+            unreadChangelogs: 1,
+            unreadReplies: 0,
+          });
+        if (url.pathname.endsWith("/digest"))
+          return Response.json({
+            direction,
+            releaseCount: 0,
+            releases: [],
+            groups,
+          });
+        return Response.json({
+          changelogs: [
+            {
+              id: "later",
+              title: "Available in v3",
+              version: "3.0.0",
+              publishedAt: "2026-03-02T00:00:00Z",
+              changes: [],
+              entries: [],
+              url: "https://glink.so/releases/3",
+            },
+          ],
+        });
+      };
+      render(
+        <GlinkProvider
+          intakeKey={intakeKey}
+          fetchImpl={fetchImpl}
+          pollIntervalMs={0}
+          currentVersion="2.0.0"
+          appSlug="mac"
+          channel="desktop.Next_1"
+        >
+          <GlinkNotificationBell defaultOpen />
+        </GlinkProvider>,
+      );
+      expect(await screen.findByText("Available in v3")).toBeInTheDocument();
+      expect(screen.getByText("1 unread")).toBeInTheDocument();
+      expect(screen.queryByText("You’re up to date.")).toBeNull();
+      expect(paths).toEqual([
+        "/status?desktop.Next_1/mac",
+        "/changelogs/digest?desktop.Next_1/mac",
+        "/changelogs?desktop.Next_1/mac",
+      ]);
+    },
+  );
+
+  it("captures an upgrade even when the previous build never opened the bell or polled", async () => {
+    const { calls, fetchImpl } = fixture();
+    const first = render(
+      <GlinkProvider
+        intakeKey={intakeKey}
+        currentVersion="5"
+        fetchImpl={fetchImpl}
+        autoFetch={false}
+      >
+        <GlinkNotificationBell />
+      </GlinkProvider>,
+    );
+    first.unmount();
+    expect(calls).toHaveLength(0);
+    render(
+      <GlinkProvider
+        intakeKey={intakeKey}
+        currentVersion="15"
+        fetchImpl={fetchImpl}
+        pollIntervalMs={0}
+      >
+        <GlinkNotificationBell defaultOpen />
+      </GlinkProvider>,
+    );
+    await screen.findByText("What's new since v5 (v5 -> v15)");
+    const range = calls.find((c) => c.path.endsWith("/digest"))!.params;
+    expect(range.get("fromVersion")).toBe("5");
+    expect(range.get("toVersion")).toBe("15");
+    expect(screen.getByText("Written release notes").textContent).toBe(
+      "Written release notes",
+    );
+  });
+
+  it.each([0, 2])(
+    "preserves the digest across reload until explicit acknowledgement with %i unread",
+    async (unread) => {
+      const { fetchImpl: base } = fixture();
+      const ranges: string[] = [];
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/status"))
+          return Response.json({
+            checkedAt: report.createdAt,
+            unreadChangelogs: unread,
+            unreadReplies: 0,
+          });
+        if (url.pathname.endsWith("/digest")) {
+          const from = url.searchParams.get("fromVersion")!;
+          ranges.push(from);
+          if (from === "15")
+            return Response.json({
+              direction: "current",
+              releaseCount: 0,
+              groups,
+              releases: [],
+            });
+        }
+        return base(input, init);
+      };
+      function launch(version: string, open = true) {
+        return render(
+          <GlinkProvider
+            intakeKey={intakeKey}
+            currentVersion={version}
+            fetchImpl={fetchImpl}
+            pollIntervalMs={0}
+            autoFetch={open}
+          >
+            <GlinkNotificationBell defaultOpen={open} />
+          </GlinkProvider>,
+        );
+      }
+      launch("5", false).unmount();
+      const upgrade = launch("15");
+      await screen.findByText("Written release notes");
+      upgrade.unmount();
+      const reloaded = launch("15");
+      await screen.findByText("Written release notes");
+      expect(ranges).toEqual(["5", "5"]);
+      fireEvent.click(screen.getByText(unread ? "Mark all read" : "Dismiss"));
+      await screen.findByText("No updates yet.");
+      reloaded.unmount();
+      launch("15");
+      await screen.findByText("No updates yet.");
+      expect(ranges.at(-1)).toBe("15");
+    },
+  );
+
   it("stages attachments until submit, skips OTP, accepts optional email and displays a one-hour link", async () => {
     const { calls, fetchImpl } = fixture();
     const onOpenChange = vi.fn();
+    const meta = { os: "Linux", _hidden: "ignored" };
     const openExternalUrl = vi.fn();
     render(
       <GlinkProvider
@@ -148,7 +300,11 @@ describe("Direct mode", () => {
         fetchImpl={fetchImpl}
         pollIntervalMs={0}
       >
-        <GlinkReportDialog open onOpenChange={onOpenChange} />
+        <GlinkReportDialog
+          open
+          onOpenChange={onOpenChange}
+          collectMeta={() => meta}
+        />
       </GlinkProvider>,
     );
     await waitFor(() => expect(screen.getAllByRole("radio")).toHaveLength(2));
@@ -169,6 +325,7 @@ describe("Direct mode", () => {
     expect(screen.getByText("demo.png")).toBeInTheDocument();
     expect(calls.some((c) => c.path === "/challenge")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    meta.os = "Changed during upload";
     expect(await screen.findByText("Valid for 1 hour")).toBeInTheDocument();
     expect(onOpenChange).not.toHaveBeenCalled();
     const payload = JSON.parse(
@@ -181,6 +338,7 @@ describe("Direct mode", () => {
       attachmentIds: ["file"],
       reporterEmail: "typo",
     });
+    expect(payload.meta).toEqual({ os: "Linux" });
     expect(payload).not.toHaveProperty("emailProof");
     expect(calls.filter((c) => c.path === "/challenge")).toHaveLength(2);
     fireEvent.click(screen.getByRole("link", { name: "Claim on Glink" }));
