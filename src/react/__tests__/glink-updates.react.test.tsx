@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GlinkNotificationBell,
   GlinkProvider,
@@ -113,6 +113,7 @@ const originalInnerWidth = window.innerWidth;
 const originalInnerHeight = window.innerHeight;
 
 afterEach(() => {
+  vi.restoreAllMocks();
   Object.defineProperty(window, "innerWidth", {
     configurable: true,
     writable: true,
@@ -123,6 +124,62 @@ afterEach(() => {
     writable: true,
     value: originalInnerHeight,
   });
+});
+
+describe("Inline bell positioning", () => {
+  it.each(["left", "right"] as const)(
+    "clamps %s alignment on mobile and restores the desktop anchor on resize",
+    async (align) => {
+      window.innerWidth = 390;
+      let anchorLeft = 301;
+      let width = 366;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+        function (this: HTMLElement) {
+          if (this.classList.contains("glink-bell-root")) {
+            return new DOMRect(anchorLeft, 24, 34, 34);
+          }
+          return new DOMRect(0, 0, width, 240);
+        },
+      );
+      render(
+        <GlinkProvider fetchImpl={makeFetch()} pollIntervalMs={0}>
+          <GlinkNotificationBell align={align} defaultOpen />
+        </GlinkProvider>,
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Updates and feedback",
+      });
+      expect(dialog).toHaveClass(`glink-popover-${align}`);
+      expect(dialog.style.getPropertyValue("--glink-popover-max-width")).toBe("366px");
+      function popoverLeft() {
+        const inset = parseFloat(
+          dialog.style.getPropertyValue("--glink-popover-inset"),
+        );
+        return align === "left"
+          ? anchorLeft + inset
+          : anchorLeft + 34 - width - inset;
+      }
+
+      expect(popoverLeft()).toBe(12);
+      for (const position of [0, 178, 356]) {
+        anchorLeft = position;
+        fireEvent.scroll(window);
+        expect(popoverLeft()).toBeGreaterThanOrEqual(8);
+        expect(popoverLeft() + width).toBeLessThanOrEqual(382);
+      }
+
+      width = 400;
+      window.innerWidth = 480;
+      anchorLeft = 446;
+      fireEvent.resize(window);
+      expect(popoverLeft()).toBe(68);
+
+      window.innerWidth = 1440;
+      anchorLeft = 700;
+      fireEvent.resize(window);
+      expect(popoverLeft()).toBe(align === "left" ? 700 : 334);
+    },
+  );
 });
 
 describe("<GlinkUpdates /> (v0.2.4)", () => {
