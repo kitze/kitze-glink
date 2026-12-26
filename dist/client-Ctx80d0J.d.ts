@@ -242,6 +242,7 @@ interface GlinkRequestsResponse {
 }
 interface GlinkCreateRequestInput {
     reporterEmail?: string;
+    reporterName?: string;
     title: string;
     content: string;
     categoryId?: string;

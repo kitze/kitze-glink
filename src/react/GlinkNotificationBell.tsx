@@ -19,6 +19,7 @@ import {
   useGlinkChangelogs,
   useGlinkRequests,
   useGlinkStatus,
+  type GlinkReporterDefaults,
   type GlinkThemeMode,
 } from "./context.js";
 import { useDialogFocus } from "./focus.js";
@@ -71,7 +72,7 @@ export type GlinkUpdatesTriggerProps =
     ref: Ref<HTMLButtonElement>;
   };
 
-export interface GlinkNotificationBellProps {
+export interface GlinkNotificationBellProps extends GlinkReporterDefaults {
   requestsHelpText?: ReactNode;
   defaultOpen?: boolean;
   open?: boolean;
@@ -240,6 +241,8 @@ function GlinkUpdatesSurface({
   collectMeta,
   diagnosticsProvider,
   defaultIncludeDiagnostics,
+  defaultReporterEmail,
+  defaultReporterName,
   align = "right",
   theme: themeProp,
   className,
@@ -1426,6 +1429,8 @@ function GlinkUpdatesSurface({
           collectMeta={collectMeta}
           diagnosticsProvider={diagnosticsProvider}
           defaultIncludeDiagnostics={defaultIncludeDiagnostics}
+          defaultReporterEmail={defaultReporterEmail}
+          defaultReporterName={defaultReporterName}
           theme={resolvedTheme}
         />
       )}

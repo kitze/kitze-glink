@@ -4,7 +4,7 @@ import {
   intakeChannel,
   sanitizeIntakeMeta,
   validateIntakeFile
-} from "./chunk-OPE7XPCG.js";
+} from "./chunk-3DXEXL6R.js";
 import {
   GLINK_ALLOWED_UPLOAD_TYPES,
   GlinkApiError,
@@ -16,7 +16,7 @@ import {
   isGlinkRequestFormKind,
   isGlinkVideoMime,
   isSafeMediaOrLinkUrl
-} from "./chunk-ONJIFVND.js";
+} from "./chunk-QKUN5YQ7.js";
 
 // src/react/context.tsx
 import {
@@ -234,6 +234,7 @@ function createIntakeAdapter(options) {
         content: input.content,
         categoryId: input.categoryId,
         reporterEmail: input.reporterEmail,
+        reporterName: input.reporterName,
         attachmentIds: input.imageIds,
         meta: input.meta
       });
@@ -289,6 +290,8 @@ var GlinkContext = createContext(null);
 var pendingDestroyStores = /* @__PURE__ */ new WeakSet();
 function GlinkProvider({
   intakeKey,
+  defaultReporterEmail,
+  defaultReporterName,
   baseOrigin,
   appSlug,
   currentVersion,
@@ -411,8 +414,20 @@ function GlinkProvider({
     };
   }, [store, autoFetch, pollIntervalMs]);
   const value = useMemo(
-    () => ({ store, theme, autoFetch }),
-    [store, theme, autoFetch]
+    () => ({
+      store,
+      theme,
+      autoFetch,
+      ...direct && { defaultReporterEmail, defaultReporterName }
+    }),
+    [
+      store,
+      theme,
+      autoFetch,
+      direct,
+      defaultReporterEmail,
+      defaultReporterName
+    ]
   );
   return /* @__PURE__ */ jsx(GlinkContext.Provider, { value, children });
 }
@@ -2272,6 +2287,63 @@ var FALLBACK_CATEGORIES = [
   { id: "feature", name: "Feature" },
   { id: "improvement", name: "Improvement" }
 ];
+function validReporterEmail(email) {
+  if (!email || new TextEncoder().encode(email.toLowerCase()).length > 320)
+    return false;
+  const [local, domain, extra] = email.split("@");
+  if (!local || !domain?.includes(".") || extra !== void 0) return false;
+  const isAtom = (part) => part.length > 0 && !/[\u0000-\u0020\u007f()<>\[\]:;\\,"]/u.test(part);
+  if (!local.split(".").every(isAtom)) return false;
+  if (domain.startsWith("[") && domain.endsWith("]")) {
+    const octets = domain.slice(1, -1).split(".");
+    return octets.length === 4 && octets.every(
+      (part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255
+    );
+  }
+  return domain.split(".").every(isAtom);
+}
+function IntakeContactFields({
+  defaultReporterEmail,
+  defaultReporterName,
+  disabled
+}) {
+  const [editedEmail, setEditedEmail] = useState7();
+  const [editedName, setEditedName] = useState7();
+  const email = editedEmail ?? defaultReporterEmail?.replace(/[\r\n]/g, " ") ?? "";
+  const name = editedName ?? defaultReporterName ?? "";
+  return /* @__PURE__ */ jsxs6(Fragment3, { children: [
+    /* @__PURE__ */ jsx7("div", { className: "glink-field", children: /* @__PURE__ */ jsx7(
+      "input",
+      {
+        className: "glink-input",
+        name: "reporterName",
+        autoComplete: "name",
+        "aria-label": "Name (optional)",
+        placeholder: "Name (optional)",
+        disabled,
+        value: Array.from(name).slice(0, 100).join(""),
+        onChange: (e) => setEditedName(e.target.value)
+      }
+    ) }),
+    /* @__PURE__ */ jsxs6("div", { className: "glink-field", children: [
+      /* @__PURE__ */ jsx7(
+        "input",
+        {
+          className: "glink-input",
+          name: "reporterEmail",
+          inputMode: "email",
+          autoComplete: "email",
+          "aria-label": "Email (optional)",
+          placeholder: "Email for replies (optional)",
+          disabled,
+          value: email,
+          onChange: (e) => setEditedEmail(e.target.value)
+        }
+      ),
+      email.trim() && /* @__PURE__ */ jsx7("small", { children: validReporterEmail(email.trim()) ? "Check the address. Anyone with access to this inbox can claim the report." : "Invalid email. The report will be sent without it." })
+    ] })
+  ] });
+}
 function GlinkReportDialog({
   open,
   onOpenChange,
@@ -2280,6 +2352,8 @@ function GlinkReportDialog({
   diagnosticsProvider,
   diagnosticsTimeoutMs = DEFAULT_DIAGNOSTICS_TIMEOUT_MS,
   defaultIncludeDiagnostics = false,
+  defaultReporterEmail,
+  defaultReporterName,
   onSubmitted,
   theme: themeProp,
   className
@@ -2289,7 +2363,11 @@ function GlinkReportDialog({
     desktopMode,
     client: { intake }
   } = useGlink();
-  const [email, setEmail] = useState7("");
+  const defaults = useGlinkContext();
+  const contactDefaults = {
+    defaultReporterEmail: defaultReporterEmail ?? defaults.defaultReporterEmail,
+    defaultReporterName: defaultReporterName ?? defaults.defaultReporterName
+  };
   const [submitted, setSubmitted] = useState7(null);
   const [directCategories, setDirectCategories] = useState7([]);
   const maxContent = intake ? 1e4 : MAX_CONTENT_LENGTH;
@@ -2389,7 +2467,6 @@ function GlinkReportDialog({
         dialogGenRef.current++;
         clearUploadsRef.current();
         setSubmitted(null);
-        setEmail("");
         setChallengeId(null);
         setOtpCode("");
         setResendCooldown(0);
@@ -2531,12 +2608,15 @@ function GlinkReportDialog({
     const submitGen = dialogGenRef.current;
     const capturedCategoryId = usingRealCategories ? categoryId : void 0;
     const capturedEmailProof = emailProof ?? void 0;
+    const fields = intake ? new FormData(e.currentTarget) : null;
+    const email = fields?.get("reporterEmail")?.toString().trim() ?? "";
+    const name = fields?.get("reporterName")?.toString().trim() ?? "";
     setError(null);
     let finalContent = trimmedContent;
     if (diagnosticsProvider && includeDiagnostics) {
       setCollectingDiagnostics(true);
       try {
-        const rawDiagnostics = await collectDiagnosticsWithTimeout(
+        let rawDiagnostics = await collectDiagnosticsWithTimeout(
           diagnosticsProvider,
           diagnosticsTimeoutMs
         );
@@ -2544,6 +2624,20 @@ function GlinkReportDialog({
           return;
         }
         if (typeof rawDiagnostics === "string" && rawDiagnostics.trim()) {
+          if (intake) {
+            for (const value of [
+              email,
+              name,
+              ...Object.values(contactDefaults)
+            ]) {
+              const contact = value?.trim();
+              if (contact)
+                rawDiagnostics = rawDiagnostics.replaceAll(
+                  contact,
+                  "[redacted]"
+                );
+            }
+          }
           finalContent = appendDiagnosticsToContent(
             trimmedContent,
             rawDiagnostics,
@@ -2570,7 +2664,8 @@ function GlinkReportDialog({
         content: finalContent,
         categoryId: capturedCategoryId,
         imageIds: ids.length ? ids : void 0,
-        ...intake && email.trim() ? { reporterEmail: email.trim() } : {},
+        ...validReporterEmail(email) ? { reporterEmail: email } : {},
+        ...name ? { reporterName: name } : {},
         meta,
         emailProof: capturedEmailProof
       });
@@ -2795,22 +2890,7 @@ function GlinkReportDialog({
                     }
                   )
                 ] }),
-                intake && /* @__PURE__ */ jsxs6("div", { className: "glink-field", children: [
-                  /* @__PURE__ */ jsx7(
-                    "input",
-                    {
-                      className: "glink-input",
-                      inputMode: "email",
-                      autoComplete: "email",
-                      "aria-label": "Email (optional)",
-                      placeholder: "Email for replies (optional)",
-                      disabled: busy,
-                      value: email,
-                      onChange: (e) => setEmail(e.target.value)
-                    }
-                  ),
-                  email.trim() && /* @__PURE__ */ jsx7("small", { children: "Check the address. Anyone with access to this inbox can claim the report." })
-                ] }),
+                intake && /* @__PURE__ */ jsx7(IntakeContactFields, { ...contactDefaults, disabled: busy }),
                 /* @__PURE__ */ jsx7(
                   GlinkAttachmentPicker,
                   {
@@ -3336,6 +3416,8 @@ function GlinkUpdatesSurface({
   collectMeta,
   diagnosticsProvider,
   defaultIncludeDiagnostics,
+  defaultReporterEmail,
+  defaultReporterName,
   align = "right",
   theme: themeProp,
   className,
@@ -4286,6 +4368,8 @@ function GlinkUpdatesSurface({
         collectMeta,
         diagnosticsProvider,
         defaultIncludeDiagnostics,
+        defaultReporterEmail,
+        defaultReporterName,
         theme: resolvedTheme
       }
     ),
@@ -4953,4 +5037,4 @@ export {
   GlinkBugReporter,
   createGlinkSpotlightCommands
 };
-//# sourceMappingURL=chunk-UCS6DZJO.js.map
+//# sourceMappingURL=chunk-2RY5J5VN.js.map

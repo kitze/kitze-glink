@@ -33,7 +33,13 @@ import type { GlinkIntakeOptions } from "../core/intake.js";
 
 export type GlinkThemeMode = "light" | "dark" | "auto";
 
-interface GlinkContextValue {
+export interface GlinkReporterDefaults {
+  /** Editable Intake contact fields. Ignored for BFF and desktop reports. */
+  defaultReporterEmail?: string;
+  defaultReporterName?: string;
+}
+
+interface GlinkContextValue extends GlinkReporterDefaults {
   store: GlinkStore;
   theme: GlinkThemeMode;
   autoFetch: boolean;
@@ -42,7 +48,8 @@ interface GlinkContextValue {
 const GlinkContext = createContext<GlinkContextValue | null>(null);
 const pendingDestroyStores = new WeakSet<GlinkStore>();
 
-export interface GlinkProviderProps extends GlinkClientOptions {
+export interface GlinkProviderProps
+  extends GlinkClientOptions, GlinkReporterDefaults {
   intakeKey?: string;
   baseOrigin?: string;
   appSlug?: string;
@@ -76,6 +83,8 @@ export interface GlinkProviderProps extends GlinkClientOptions {
 
 export function GlinkProvider({
   intakeKey,
+  defaultReporterEmail,
+  defaultReporterName,
   baseOrigin,
   appSlug,
   currentVersion,
@@ -209,8 +218,20 @@ export function GlinkProvider({
   }, [store, autoFetch, pollIntervalMs]);
 
   const value = useMemo<GlinkContextValue>(
-    () => ({ store, theme, autoFetch }),
-    [store, theme, autoFetch],
+    () => ({
+      store,
+      theme,
+      autoFetch,
+      ...(direct && { defaultReporterEmail, defaultReporterName }),
+    }),
+    [
+      store,
+      theme,
+      autoFetch,
+      direct,
+      defaultReporterEmail,
+      defaultReporterName,
+    ],
   );
 
   return (
