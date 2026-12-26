@@ -1386,6 +1386,10 @@ function resolveCategoryId(categories, target) {
   if (partial) return partial.id;
   return categories[0]?.id;
 }
+function formatChangeTag(tag) {
+  const label = tag.trim();
+  return /^bug[ _-]?fix$/i.test(label) ? "Bug fix" : label;
+}
 function formatUnreadReason(reason) {
   if (reason === "owner_reply") return "New reply";
   if (reason === "status_change") return "Status updated";
@@ -4072,10 +4076,13 @@ function GlinkUpdatesSurface({
                 ]
               }
             ) : /* @__PURE__ */ jsx10("span", { className: "glink-changelog-title", children: /* @__PURE__ */ jsx10("span", { children: item.title }) }),
-            item.changes.length > 0 && /* @__PURE__ */ jsx10("ul", { className: "glink-change-items", children: item.changes.map((chg) => /* @__PURE__ */ jsxs8("li", { className: "glink-change-row", children: [
-              chg.tag && /* @__PURE__ */ jsx10("span", { className: "glink-pill glink-pill-muted", children: chg.tag }),
-              /* @__PURE__ */ jsx10("span", { children: chg.title })
-            ] }, chg.id)) }),
+            item.changes.length > 0 && /* @__PURE__ */ jsx10("ul", { className: "glink-change-items", children: item.changes.map((chg) => {
+              const tag = formatChangeTag(chg.tag ?? "");
+              return /* @__PURE__ */ jsxs8("li", { className: "glink-change-row", children: [
+                tag && /* @__PURE__ */ jsx10("span", { className: "glink-pill glink-pill-muted", children: tag }),
+                /* @__PURE__ */ jsx10("span", { children: chg.title })
+              ] }, chg.id);
+            }) }),
             item.entries.length > 0 && /* @__PURE__ */ jsx10("div", { className: "glink-entry-list", children: item.entries.map((entry) => /* @__PURE__ */ jsxs8("div", { className: "glink-entry", children: [
               /* @__PURE__ */ jsxs8("p", { className: "glink-entry-text", children: [
                 entry.emoji && /* @__PURE__ */ jsx10("span", { className: "glink-entry-emoji", children: entry.emoji }),
@@ -5096,4 +5103,4 @@ export {
   GlinkBugReporter,
   createGlinkSpotlightCommands
 };
-//# sourceMappingURL=chunk-JDHBOT22.js.map
+//# sourceMappingURL=chunk-VFVW7P3L.js.map

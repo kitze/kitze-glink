@@ -117,7 +117,7 @@ function fixture(locked = false) {
       case "/changelogs/digest":
         return Response.json({
           direction: "upgrade",
-          title: "What's new since v5 (v5 -> v15)",
+          title: "What's new from v5 to v15",
           releaseCount: 100,
           groups: Object.fromEntries(
             Object.keys(groups).map((key) => [
@@ -466,7 +466,7 @@ describe("Direct mode", () => {
         <GlinkNotificationBell defaultOpen />
       </GlinkProvider>,
     );
-    await screen.findByText("What's new since v5 (v5 -> v15)");
+    await screen.findByText("What's new from v5 to v15");
     const range = calls.find((c) => c.path.endsWith("/digest"))!.params;
     expect(range.get("fromVersion")).toBe("5");
     expect(range.get("toVersion")).toBe("15");
@@ -725,7 +725,7 @@ describe("Direct mode", () => {
       </GlinkProvider>,
     );
     expect(
-      await screen.findByText("What's new since v5 (v5 -> v15)"),
+      await screen.findByText("What's new from v5 to v15"),
     ).toBeInTheDocument();
     for (const text of [
       "Features",

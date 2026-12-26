@@ -42,7 +42,7 @@ import {
   XIcon,
 } from "./icons.js";
 import { RelativeDate } from "./RelativeDate.js";
-import { cn, formatUnreadReason } from "./utils.js";
+import { cn, formatChangeTag, formatUnreadReason } from "./utils.js";
 
 export type GlinkBellTab = "changelogs" | "requests";
 
@@ -1016,16 +1016,19 @@ function GlinkUpdatesSurface({
 
                     {item.changes.length > 0 && (
                       <ul className="glink-change-items">
-                        {item.changes.map((chg) => (
-                          <li key={chg.id} className="glink-change-row">
-                            {chg.tag && (
-                              <span className="glink-pill glink-pill-muted">
-                                {chg.tag}
-                              </span>
-                            )}
-                            <span>{chg.title}</span>
-                          </li>
-                        ))}
+                        {item.changes.map((chg) => {
+                          const tag = formatChangeTag(chg.tag ?? "");
+                          return (
+                            <li key={chg.id} className="glink-change-row">
+                              {tag && (
+                                <span className="glink-pill glink-pill-muted">
+                                  {tag}
+                                </span>
+                              )}
+                              <span>{chg.title}</span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
 

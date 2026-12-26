@@ -62,6 +62,11 @@ export function resolveCategoryId(
   return categories[0]?.id;
 }
 
+export function formatChangeTag(tag: string): string {
+  const label = tag.trim();
+  return /^bug[ _-]?fix$/i.test(label) ? "Bug fix" : label;
+}
+
 export function formatUnreadReason(reason: string | null | undefined): string {
   if (reason === "owner_reply") return "New reply";
   if (reason === "status_change") return "Status updated";

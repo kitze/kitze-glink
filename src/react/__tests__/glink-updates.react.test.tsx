@@ -8,6 +8,7 @@ import {
   type GlinkRequestListItem,
   type GlinkStatus,
 } from "../../index.js";
+import { formatChangeTag } from "../utils.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -43,7 +44,10 @@ const sampleChangelogs: GlinkChangelog[] = [
     version: "2.5.0",
     publishedAt: "2026-12-13T12:00:00Z",
     url: "https://glink.so/kitze/tinkerer/changelog/v2-5",
-    changes: [{ id: "c1", title: "Instant command search", tag: "Feature" }],
+    changes: [
+      { id: "c1", title: "Instant command search", tag: "Feature" },
+      { id: "c2", title: "Fixed duplicate results", tag: "BugFix" },
+    ],
     entries: [{ id: "e1", content: "Search index rebuilt." }],
     seen: false,
     seenAt: null,
@@ -123,6 +127,33 @@ afterEach(() => {
     configurable: true,
     writable: true,
     value: originalInnerHeight,
+  });
+});
+
+describe("Changelog change tags", () => {
+  it.each([
+    ["BugFix", "Bug fix"],
+    ["bugfix", "Bug fix"],
+    ["bug_fix", "Bug fix"],
+    ["bug-fix", "Bug fix"],
+    [" BUG FIX ", "Bug fix"],
+    ["Feature", "Feature"],
+    ["Improvement", "Improvement"],
+    ["  API_Update  ", "API_Update"],
+    ["   ", ""],
+  ])("formats '%s' as '%s'", (tag, label) => {
+    expect(formatChangeTag(tag)).toBe(label);
+  });
+
+  it("renders sentence case in the change pill", async () => {
+    render(
+      <GlinkProvider fetchImpl={makeFetch()} pollIntervalMs={0}>
+        <GlinkNotificationBell defaultOpen />
+      </GlinkProvider>,
+    );
+    expect(await screen.findByText("Bug fix")).toHaveClass("glink-pill");
+    expect(screen.queryByText("BugFix")).toBeNull();
+    expect(screen.getByText("Feature")).toHaveClass("glink-pill");
   });
 });
 

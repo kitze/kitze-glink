@@ -1604,8 +1604,13 @@
 }
 
 .glink-digest ul {
+  list-style: disc outside;
   margin: 0;
   padding-left: 18px;
+}
+
+.glink-digest li {
+  display: list-item;
 }
 
 .glink-digest li + li {
