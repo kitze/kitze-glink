@@ -41,7 +41,8 @@ import {
   PlusIcon,
   XIcon,
 } from "./icons.js";
-import { cn, formatRelativeDate, formatUnreadReason } from "./utils.js";
+import { RelativeDate } from "./RelativeDate.js";
+import { cn, formatUnreadReason } from "./utils.js";
 
 export type GlinkBellTab = "changelogs" | "requests";
 
@@ -958,9 +959,10 @@ function GlinkUpdatesSurface({
                             v{item.version.replace(/^v/i, "")}
                           </span>
                         )}
-                        <span className="glink-date">
-                          {formatRelativeDate(item.publishedAt)}
-                        </span>
+                        <RelativeDate
+                          className="glink-date"
+                          iso={item.publishedAt}
+                        />
                       </div>
 
                       {!intake && (
@@ -1177,9 +1179,10 @@ function GlinkUpdatesSurface({
                           </span>
                         )}
 
-                        <span className="glink-date">
-                          {formatRelativeDate(req.updatedAt)}
-                        </span>
+                        <RelativeDate
+                          className="glink-date"
+                          iso={req.updatedAt}
+                        />
                       </div>
                     </div>
 

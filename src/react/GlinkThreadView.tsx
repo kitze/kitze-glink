@@ -15,7 +15,8 @@ import { ClaimLink, PrivateMedia } from "./Intake.js";
 import { useGlink, useGlinkThread } from "./context.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
 import { ArrowLeftIcon, CheckIcon, RotateCcwIcon, SendIcon } from "./icons.js";
-import { cn, formatRelativeDate } from "./utils.js";
+import { RelativeDate } from "./RelativeDate.js";
+import { cn } from "./utils.js";
 
 export interface GlinkThreadViewProps {
   requestId: string;
@@ -376,7 +377,7 @@ function GlinkThreadViewInner({
                 {thread.category.name}
               </span>
             )}
-            <span>{formatRelativeDate(thread.createdAt)}</span>
+            <RelativeDate iso={thread.createdAt} />
           </div>
           {thread.content && (
             <p className="glink-thread-content">{thread.content}</p>
@@ -393,9 +394,10 @@ function GlinkThreadViewInner({
               item.kind === "event" ? (
                 <div key={item.id} className="glink-thread-event">
                   <span className="glink-thread-event-label">{item.event}</span>
-                  <span className="glink-thread-event-time">
-                    {formatRelativeDate(item.createdAt)}
-                  </span>
+                  <RelativeDate
+                    className="glink-thread-event-time"
+                    iso={item.createdAt}
+                  />
                 </div>
               ) : (
                 <div
@@ -414,9 +416,10 @@ function GlinkThreadViewInner({
                         Owner
                       </span>
                     )}
-                    <span className="glink-comment-time">
-                      {formatRelativeDate(item.createdAt)}
-                    </span>
+                    <RelativeDate
+                      className="glink-comment-time"
+                      iso={item.createdAt}
+                    />
                   </div>
                   <p className="glink-comment-text">{item.text}</p>
                   <AttachmentGrid

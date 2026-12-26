@@ -9,7 +9,8 @@ import type {
 import { useGlink, useGlinkAccount, type GlinkThemeMode } from "./context.js";
 import { useDialogFocus } from "./focus.js";
 import { CheckIcon, ExternalLinkIcon, LinkIcon, XIcon } from "./icons.js";
-import { cn, formatRelativeDate } from "./utils.js";
+import { RelativeDate } from "./RelativeDate.js";
+import { cn } from "./utils.js";
 
 export interface GlinkClaimModalProps {
   open: boolean;
@@ -448,7 +449,7 @@ function GlinkClaimModalContent({
                             </span>
                           )}
                           {req.sourceApp && <span>{req.sourceApp}</span>}
-                          <span>{formatRelativeDate(req.createdAt)}</span>
+                          <RelativeDate iso={req.createdAt} />
                         </span>
                       </span>
                     </label>

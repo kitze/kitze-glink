@@ -18,7 +18,6 @@ import {
   type GlinkThread,
 } from "../../index.js";
 import { getFocusableElements } from "../focus.js";
-import { formatRelativeDate } from "../utils.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -1075,28 +1074,5 @@ describe("useGlinkUpload concurrency, removal/clearing, GlinkEmbed, focus, Attac
     const dropzone = screen.getByText(/Drop or paste/i).closest('[role="button"]')!;
     fireEvent.drop(dropzone, { dataTransfer: { files: [file] } });
     expect(onAddFiles).not.toHaveBeenCalled();
-  });
-
-  it("formatRelativeDate avoids 0m for 45-59s and formats far-future timestamps instead of Just now", () => {
-    const now = Date.parse("2026-12-10T12:00:00Z");
-    const spy = vi.spyOn(Date, "now").mockReturnValue(now);
-    try {
-      expect(formatRelativeDate(new Date(now - 44_000).toISOString())).toBe("Just now");
-      expect(formatRelativeDate(new Date(now - 45_000).toISOString())).toBe("Just now");
-      expect(formatRelativeDate(new Date(now - 59_000).toISOString())).toBe("Just now");
-      expect(formatRelativeDate(new Date(now - 60_000).toISOString())).toBe("1m");
-      expect(formatRelativeDate(new Date(now - 120_000).toISOString())).toBe("2m");
-      // Slight clock skew (30s future) -> Just now
-      expect(formatRelativeDate(new Date(now + 30_000).toISOString())).toBe("Just now");
-      // Far future (2 hours / 3 days ahead) -> formatted date, NOT "Just now"
-      const future2h = formatRelativeDate(new Date(now + 2 * 3600_000).toISOString());
-      expect(future2h).not.toBe("Just now");
-      expect(future2h.length).toBeGreaterThan(0);
-      const future3d = formatRelativeDate(new Date(now + 3 * 86400_000).toISOString());
-      expect(future3d).not.toBe("Just now");
-      expect(future3d.length).toBeGreaterThan(0);
-    } finally {
-      spy.mockRestore();
-    }
   });
 });

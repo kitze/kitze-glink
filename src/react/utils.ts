@@ -6,33 +6,38 @@ export function cn(
   return values.filter(Boolean).join(" ");
 }
 
-export function formatRelativeDate(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
+const monthName = new Intl.DateTimeFormat("en-US", { month: "long" });
+
+function ordinalDay(day: number): string {
+  if (day >= 11 && day <= 13) return `${day}th`;
+  const suffix = ["th", "st", "nd", "rd"][day % 10] ?? "th";
+  return `${day}${suffix}`;
+}
+
+export function formatRelativeDate(
+  value: string | Date | null | undefined,
+): string {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "";
 
-  const diffMs = Date.now() - date.getTime();
-  const diffSec = Math.floor(diffMs / 1000);
-
-  // Small future clock-skew tolerance (<= 60s); format further-future dates explicitly
-  if (diffSec < -60) {
-    return date.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-    });
+  const now = Date.now();
+  const elapsed = now - date.getTime();
+  if (elapsed < -60_000 || elapsed >= 7 * 86_400_000) {
+    const year = date.getFullYear();
+    const label = `${monthName.format(date)} ${ordinalDay(date.getDate())}`;
+    return year === new Date(now).getFullYear() ? label : `${label}, ${year}`;
   }
-  if (diffSec < 60) return "Just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h`;
-  const diffDays = Math.floor(diffHr / 24);
-  if (diffDays < 7) return `${diffDays}d`;
 
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) {
+    return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "Yesterday" : `${days} days ago`;
 }
 
 export function resolveCategoryId(
