@@ -1,4 +1,4 @@
-import { f as GlinkApiError, T as GlinkStatus, a0 as GlinkVisibilityMode, i as GlinkChangelog, P as GlinkRequestListItem, U as GlinkThread, r as GlinkClient, s as GlinkClientOptions, K as GlinkListChangelogsOptions, Q as GlinkRequestStatusFilter, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, u as GlinkComment, $ as GlinkVerifyStart, _ as GlinkVerifyConfirm, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, L as GlinkOAuthPopupResult, o as GlinkClaimHandoff, p as GlinkClaimPreview, n as GlinkClaimConfirmResult } from './client-Bjn3vR67.js';
+import { g as GlinkApiError, W as GlinkStatus, a3 as GlinkVisibilityMode, j as GlinkChangelog, aa as IntakeDigest, S as GlinkRequestListItem, X as GlinkThread, s as GlinkClient, t as GlinkClientOptions, N as GlinkListChangelogsOptions, T as GlinkRequestStatusFilter, x as GlinkCreateRequestInput, y as GlinkCreatedRequest, v as GlinkComment, a2 as GlinkVerifyStart, a1 as GlinkVerifyConfirm, z as GlinkDesktopAuthConfirmInput, A as GlinkDesktopAuthSession, O as GlinkOAuthPopupResult, p as GlinkClaimHandoff, q as GlinkClaimPreview, o as GlinkClaimConfirmResult } from './client-BouxkVEM.js';
 
 interface GlinkLoadingState {
     status: boolean;
@@ -19,11 +19,13 @@ interface GlinkSnapshot {
     app: string | null;
     visibilityMode: GlinkVisibilityMode | null;
     changelogs: GlinkChangelog[];
+    digest?: IntakeDigest;
     changelogsLoaded: boolean;
     unseenChangelogsCount: number;
     unreadChangelogsCount: number;
     requests: GlinkRequestListItem[];
     requestsLoaded: boolean;
+    nextRequestsCursor?: string | null;
     unreadRequestsCount: number;
     activeThreadId: string | null;
     activeThread: GlinkThread | null;
@@ -177,6 +179,7 @@ declare class GlinkStore {
      */
     markChangelogsUnread(ids: string[]): Promise<void>;
     fetchRequests(options?: {
+        cursor?: string;
         status?: GlinkRequestStatusFilter;
         signal?: AbortSignal;
     }): Promise<GlinkRequestListItem[]>;

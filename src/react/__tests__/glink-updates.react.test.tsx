@@ -89,10 +89,10 @@ function makeFetch(
     const method = init?.method ?? "GET";
     onCall?.(url, method);
 
-    if (url === "/api/glink/status") {
+    if (url === "/api/glink/status?channel=stable") {
       return jsonResponse(makeStatus(statusOverrides));
     }
-    if (url === "/api/glink/changelogs") {
+    if (url === "/api/glink/changelogs?channel=stable") {
       return jsonResponse({
         changelogs: sampleChangelogs,
         unseenCount: statusOverrides.unseenChangelogs ?? 2,
@@ -435,7 +435,7 @@ describe("<GlinkUpdates /> (v0.2.4)", () => {
     expect(autoSheet).toHaveClass("glink-sheet");
   });
 
-  it("preserves 100% backward compatibility on legacy <GlinkNotificationBell />", async () => {
+  it("keeps the count badge and inline popover on <GlinkNotificationBell />", async () => {
     const { container } = render(
       <GlinkProvider fetchImpl={makeFetch()} pollIntervalMs={0}>
         <GlinkNotificationBell />
@@ -443,7 +443,7 @@ describe("<GlinkUpdates /> (v0.2.4)", () => {
     );
 
     const trigger = await screen.findByRole("button", {
-      name: "Notifications (3 unread)",
+      name: "Updates and feedback (3 unread)",
     });
     expect(trigger).toHaveClass("glink-bell-trigger");
     expect(screen.getByTestId("glink-bell-badge")).toHaveTextContent("3");
@@ -454,12 +454,31 @@ describe("<GlinkUpdates /> (v0.2.4)", () => {
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", {
-      name: "Glink notifications",
+      name: "Updates and feedback",
     });
     // Non-portaled inside local container
     expect(container.contains(dialog)).toBe(true);
     expect(dialog).toHaveClass("glink-popover-right");
-    expect(screen.getByRole("tab", { name: /^Requests/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^My requests/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Report$/i })).toBeInTheDocument();
   });
+});
+
+it("labels the bell, keeps signed-out news clean and shows optional help with the requests empty state", async () => {
+  const fetchImpl: typeof fetch = async (input) => {
+    if (String(input).endsWith("/requests")) return jsonResponse({ requests: [], unreadCount: 0 });
+    return makeFetch({ unreadChangelogs: 0, unreadRequests: 0, totalUnread: 0 })(input);
+  };
+  const {container} = render(<GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+    <GlinkNotificationBell defaultOpen requestsHelpText="Private replies appear here." />
+  </GlinkProvider>);
+  await screen.findByText(sampleChangelogs[0]!.title);
+  const title = "Updates and feedback";
+  expect(screen.getByRole("button", {name: title})).toHaveAttribute("title", title);
+  expect(container.querySelector(".glink-popover-footer-wrap")).toBeNull();
+  expect(screen.queryByText("Private replies appear here.")).toBeNull();
+  fireEvent.click(screen.getByRole("tab",{name:"My requests"}));
+  expect(await screen.findByText("No requests yet. Use Report to send your first one.")).toBeInTheDocument();
+  expect(screen.getByText("Private replies appear here.")).toBeInTheDocument();
+  expect(screen.getByText("Link Glink account")).toBeInTheDocument();
 });

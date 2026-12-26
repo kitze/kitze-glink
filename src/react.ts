@@ -65,3 +65,9 @@ export {
   type CreateGlinkSpotlightCommandsOptions,
   type GlinkSpotlightCommandItem,
 } from "./react/spotlight.js";
+
+export { GlinkDigestView } from "./react/Intake.js";
+export {
+  GlinkDesktopAuthPanel,
+  type GlinkDesktopAuthPanelProps,
+} from "./react/GlinkDesktopAuthPanel.js";

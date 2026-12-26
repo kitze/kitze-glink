@@ -47,7 +47,7 @@ function makeStatus(overrides: Partial<GlinkStatus> = {}): GlinkStatus {
 function makeChangelog(overrides: Partial<GlinkChangelog> = {}): GlinkChangelog {
   return {
     id: "chg_1",
-    title: "v2.4 — Instant Sync",
+    title: "v2.4 - Instant Sync",
     slug: "v2-4",
     version: "2.4.0",
     publishedAt: "2026-12-07T18:00:00Z",
@@ -348,10 +348,10 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
       const method = init?.method ?? "GET";
       const url = String(input);
       calls.push(`${method} ${url}`);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeStatus());
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         return jsonResponse({
           changelogs: [
             makeChangelog({ id: "chg_1" }),
@@ -409,10 +409,10 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
   it("rolls back optimistic changelog read state when BFF request fails", async () => {
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeStatus({ unreadChangelogs: 1, unseenChangelogs: 0, unreadRequests: 0, totalUnread: 1 }));
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         return jsonResponse({
           changelogs: [makeChangelog({ id: "chg_1", seen: true, read: false })],
           unseenCount: 0,
@@ -440,12 +440,12 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
 
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeStatus({ unreadChangelogs: 2, unseenChangelogs: 2, unreadRequests: 0, totalUnread: 2 }),
         );
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         return jsonResponse({
           changelogs: [
             makeChangelog({ id: "chg_1", seen: false, read: false }),
@@ -526,7 +526,7 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeStatus({ unreadChangelogs: 0, unseenChangelogs: 0, unreadRequests: 2, totalUnread: 2 }),
         );
@@ -608,7 +608,7 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeStatus({ emailVerified: false, canReport: false }));
       }
       if (url === "/api/glink/verify/confirm") {
@@ -700,7 +700,7 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
   it("completes OAuth connectAccount() via BroadcastChannel with noopener,noreferrer even when window.open returns null", async () => {
     let statusFetchCount = 0;
     const fetchImpl: typeof fetch = async (input) => {
-      if (String(input) === "/api/glink/status") {
+      if (String(input) === "/api/glink/status?channel=stable") {
         statusFetchCount++;
         return jsonResponse(
           makeStatus({
@@ -743,7 +743,7 @@ describe("GlinkStore seen vs manual read & OAuth popup security", () => {
   it("strictly validates event.origin AND event.source === popup in connectAccount() fallback", async () => {
     let statusFetchCount = 0;
     const fetchImpl: typeof fetch = async (input) => {
-      if (String(input) === "/api/glink/status") {
+      if (String(input) === "/api/glink/status?channel=stable") {
         statusFetchCount++;
         return jsonResponse(
           makeStatus({

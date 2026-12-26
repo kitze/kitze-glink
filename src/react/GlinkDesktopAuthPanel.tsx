@@ -2,15 +2,17 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import { useGlinkAccount } from "./context.js";
 
 export interface GlinkDesktopAuthPanelProps {
+  initialEmail?: string;
   onAuthenticated?: () => void;
 }
 
 export function GlinkDesktopAuthPanel({
+  initialEmail = "",
   onAuthenticated,
 }: GlinkDesktopAuthPanelProps) {
   const { startDesktopAuth, confirmDesktopAuth } = useGlinkAccount();
 
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(initialEmail);
   const [sentEmail, setSentEmail] = useState<string | null>(null);
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState("");
@@ -94,7 +96,13 @@ export function GlinkDesktopAuthPanel({
       data-testid="glink-desktop-auth"
     >
       <div className="glink-verify-row">
-        <span className="glink-verify-label">Verify email</span>
+        <span className="glink-verify-label">
+          {challengeId
+            ? "Enter the 6-digit code from your email"
+            : initialEmail
+              ? "Email address"
+              : "Verify email"}
+        </span>
       </div>
 
       <div className="glink-verify-input-row">
@@ -139,6 +147,7 @@ export function GlinkDesktopAuthPanel({
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
+            autoFocus
             maxLength={6}
             placeholder="6-digit code"
             aria-label="Verification code"

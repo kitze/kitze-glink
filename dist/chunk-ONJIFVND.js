@@ -337,9 +337,7 @@ function createGlinkClient(options = {}) {
     if (opts?.limit !== void 0) {
       params.set("limit", String(opts.limit));
     }
-    if (opts?.channel !== void 0 && opts.channel.trim() !== "") {
-      params.set("channel", validateGlinkScopeToken(opts.channel, "channel"));
-    }
+    params.set("channel", validateGlinkScopeToken(opts?.channel?.trim() || "stable", "channel"));
     if (opts?.app !== void 0 && opts.app.trim() !== "") {
       params.set("app", validateGlinkScopeToken(opts.app, "app"));
     }
@@ -355,8 +353,14 @@ function createGlinkClient(options = {}) {
   }
   const client = {
     baseUrl,
-    getStatus(signal) {
-      return requestJson("/status", { signal });
+    getStatus(signal, scope) {
+      const params = new URLSearchParams({
+        channel: validateGlinkScopeToken(scope?.channel?.trim() || "stable", "channel")
+      });
+      if (scope?.app) params.set("app", validateGlinkScopeToken(scope.app, "app"));
+      const mode = scope?.mode ?? scope?.visibilityMode;
+      if (mode) params.set("mode", validateGlinkVisibilityMode(mode));
+      return requestJson(`/status?${params}`, { signal });
     },
     getChangelogs(opts) {
       return fetchChangelogsList(opts);
@@ -625,4 +629,4 @@ export {
   createGlinkClient,
   isDesktopClient
 };
-//# sourceMappingURL=chunk-2B3TMRXB.js.map
+//# sourceMappingURL=chunk-ONJIFVND.js.map

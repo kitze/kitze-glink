@@ -48,7 +48,7 @@ function makeBaseStatus(overrides: Partial<GlinkStatus> = {}): GlinkStatus {
 const sampleChangelogs: GlinkChangelog[] = [
   {
     id: "chg_1",
-    title: "v2.4 — Instant Sync",
+    title: "v2.4 - Instant Sync",
     slug: "v2-4",
     version: "2.4.0",
     publishedAt: "2026-12-07T18:00:00Z",
@@ -62,7 +62,7 @@ const sampleChangelogs: GlinkChangelog[] = [
   },
   {
     id: "chg_2",
-    title: "v2.3 — Video Captures",
+    title: "v2.3 - Video Captures",
     slug: "v2-3",
     version: "2.3.0",
     publishedAt: "2026-12-04T12:00:00Z",
@@ -125,7 +125,7 @@ const sampleThread: GlinkThread = {
   comments: [
     {
       id: "cmt_1",
-      text: "Reproduced on Safari 19 — fix incoming.",
+      text: "Reproduced on Safari 19 - fix incoming.",
       createdAt: "2026-12-07T19:00:00Z",
       author: { kind: "owner", name: "Kitze" },
       images: [],
@@ -148,10 +148,10 @@ describe("<GlinkNotificationBell /> & <GlinkThreadView />", () => {
       const url = String(input);
       const method = init?.method ?? "GET";
 
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeBaseStatus());
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         return jsonResponse({
           changelogs: sampleChangelogs,
           unseenCount: 2,
@@ -213,8 +213,8 @@ describe("<GlinkNotificationBell /> & <GlinkThreadView />", () => {
     expect(badge).toHaveTextContent("3");
 
     // Open bell popover -> fetches changelogs & marks SEEN only
-    fireEvent.click(screen.getByRole("button", { name: /Notifications/i }));
-    await screen.findByText("v2.4 — Instant Sync");
+    fireEvent.click(screen.getByRole("button", { name: /Updates and feedback/i }));
+    await screen.findByText("v2.4 - Instant Sync");
 
     await waitFor(() => {
       expect(seenCalls).toHaveLength(1);
@@ -233,10 +233,10 @@ describe("<GlinkNotificationBell /> & <GlinkThreadView />", () => {
     // Switch to Requests tab & open inline thread
     fireEvent.click(screen.getByRole("tab", { name: /Requests/i }));
     await screen.findByText("Canvas flickers on zoom");
-    expect(screen.getByText("New reply")).toBeInTheDocument();
+    expect(screen.getByLabelText("New reply")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Canvas flickers on zoom"));
-    await screen.findByText("Reproduced on Safari 19 — fix incoming.");
+    await screen.findByText("Reproduced on Safari 19 - fix incoming.");
 
     // Video attachment rendered with controls
     const videoEl = document.querySelector("video");
@@ -259,14 +259,14 @@ describe("<GlinkNotificationBell /> & <GlinkThreadView />", () => {
   });
 });
 
-describe("<GlinkReportDialog /> — Spotlight report, paste upload & inline 6-digit OTP", () => {
+describe("<GlinkReportDialog /> - Spotlight report, paste upload & inline 6-digit OTP", () => {
   it("supports clipboard image paste upload, video picker upload, and Spotlight submit with meta", async () => {
     let createdBody: Record<string, unknown> | null = null;
     let putCount = 0;
 
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeBaseStatus());
       }
       if (url === "/api/glink/uploads") {
@@ -382,7 +382,7 @@ describe("<GlinkReportDialog /> — Spotlight report, paste upload & inline 6-di
 
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeBaseStatus({
             emailVerified: false,
@@ -476,7 +476,7 @@ describe("<GlinkReportDialog /> — Spotlight report, paste upload & inline 6-di
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeBaseStatus({
             emailVerified: verified,
@@ -588,13 +588,13 @@ describe("<GlinkReportDialog /> — Spotlight report, paste upload & inline 6-di
   });
 });
 
-describe("<GlinkClaimModal /> — 2-way claim preview, selective confirm & dismiss", () => {
+describe("<GlinkClaimModal /> - 2-way claim preview, selective confirm & dismiss", () => {
   it("previews verified requests, lets user selectively claim and dismiss, and confirms atomically", async () => {
     let confirmBody: Record<string, unknown> | null = null;
 
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeBaseStatus({
             glinkAccount: {
@@ -709,7 +709,7 @@ describe("<GlinkClaimModal /> — 2-way claim preview, selective confirm & dismi
   it("shows EMAIL_MISMATCH alert cleanly when connected account email differs", async () => {
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeBaseStatus({
             glinkAccount: {
@@ -770,7 +770,7 @@ describe("<GlinkClaimModal /> — 2-way claim preview, selective confirm & dismi
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeBaseStatus({
             glinkAccount: linked
@@ -968,7 +968,7 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeBaseStatus());
       }
       if (url.startsWith("/api/glink/embed-url")) {
@@ -1064,10 +1064,10 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
     let changelogsFetched = 0;
     const disabledFetch: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeBaseStatus({ enabled: false }));
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         changelogsFetched++;
       }
       return jsonResponse({ ok: true });
@@ -1081,7 +1081,7 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("button", { name: /Notifications/i }),
+        screen.queryByRole("button", { name: /Updates and feedback/i }),
       ).not.toBeInTheDocument();
     });
     expect(changelogsFetched).toBe(0);
@@ -1090,7 +1090,7 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
     // Enabled project with canReport=false, unsafe URLs, and failing disconnect
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeBaseStatus({
             canReport: false,
@@ -1105,7 +1105,7 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
           }),
         );
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         return jsonResponse({
           changelogs: [
             {
@@ -1145,16 +1145,16 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
       </GlinkProvider>,
     );
 
-    const bellBtn = await screen.findByRole("button", { name: /Notifications/i });
+    const bellBtn = await screen.findByRole("button", { name: /Updates and feedback/i });
     fireEvent.click(bellBtn);
 
-    await screen.findByText("v2.4 — Instant Sync");
+    await screen.findByText("v2.4 - Instant Sync");
 
     // + Report button is hidden when canReport is false
-    expect(screen.queryByRole("button", { name: /Report/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Report$/i })).not.toBeInTheDocument();
 
     // Unsafe javascript: changelog url rendered as plain span (no <a>), unsafe http media stripped
-    expect(screen.queryByRole("link", { name: /v2.4 — Instant Sync/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /v2.4 - Instant Sync/i })).not.toBeInTheDocument();
     const imgs = document.querySelectorAll("img");
     expect(imgs).toHaveLength(1);
     expect(imgs[0]?.getAttribute("src")).toBe("https://glink.so/api/images/safe.png");
@@ -1169,7 +1169,7 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Requests/i }));
     await screen.findByText("Canvas flickers on zoom");
     fireEvent.click(screen.getByText("Canvas flickers on zoom"));
-    await screen.findByText("Reproduced on Safari 19 — fix incoming.");
+    await screen.findByText("Reproduced on Safari 19 - fix incoming.");
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
@@ -1181,14 +1181,14 @@ describe("createGlinkSpotlightCommands & <GlinkEmbed />", () => {
     fireEvent.click(bellBtn);
     await screen.findByText("Canvas flickers on zoom");
     expect(
-      screen.queryByText("Reproduced on Safari 19 — fix incoming."),
+      screen.queryByText("Reproduced on Safari 19 - fix incoming."),
     ).not.toBeInTheDocument();
   });
 
   it("caps bell badge at 99+, hides when 0, and supports Mark all read & authenticated embed", async () => {
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(
           makeBaseStatus({
             unreadChangelogs: 120,
@@ -1228,7 +1228,7 @@ describe("v0.2.0 React channel scoping & opt-in async diagnostics", () => {
     const changelogUrls: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeBaseStatus());
       }
       if (url.startsWith("/api/glink/changelogs")) {
@@ -1307,7 +1307,7 @@ describe("v0.2.0 React channel scoping & opt-in async diagnostics", () => {
     const submittedBodies: Array<Record<string, unknown>> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeBaseStatus());
       }
       if (url === "/api/glink/requests" && init?.method === "POST") {
@@ -1444,7 +1444,7 @@ describe("v0.2.0 React channel scoping & opt-in async diagnostics", () => {
     const submittedBodies: Array<Record<string, unknown>> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeBaseStatus());
       }
       if (url === "/api/glink/requests" && init?.method === "POST") {

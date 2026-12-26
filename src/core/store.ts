@@ -48,11 +48,13 @@ export interface GlinkSnapshot {
   app: string | null;
   visibilityMode: GlinkVisibilityMode | null;
   changelogs: GlinkChangelog[];
+  digest?: import("./intake-types.js").IntakeDigest;
   changelogsLoaded: boolean;
   unseenChangelogsCount: number;
   unreadChangelogsCount: number;
   requests: GlinkRequestListItem[];
   requestsLoaded: boolean;
+  nextRequestsCursor?: string | null;
   unreadRequestsCount: number;
   activeThreadId: string | null;
   activeThread: GlinkThread | null;
@@ -343,18 +345,26 @@ export class GlinkStore {
   private invalidateChangelogsScope(
     patch: Partial<Pick<GlinkSnapshot, "channel" | "app" | "visibilityMode">>,
   ): void {
+    const refreshStatus = Boolean(this.snapshot.status || this.snapshot.loading.status);
     this.changelogsSeq++;
+    this.confirmedUnreadChangelogsCount = 0;
+    this.confirmedUnseenChangelogsCount = 0;
     this.pendingChangelogOps = [];
     this.confirmedChangelogItems.clear();
     this.lastCommittedChangelogOpId.clear();
     this.setSnapshot((prev) => ({
       ...prev,
       ...patch,
+      status: null,
+      unreadChangelogsCount: 0,
+      unseenChangelogsCount: 0,
+      digest: undefined,
       changelogs: [],
       changelogsLoaded: false,
       loading: { ...prev.loading, changelogs: false },
       errors: { ...prev.errors, changelogs: null },
     }));
+    if (refreshStatus) void this.fetchStatus().catch(() => {});
   }
 
   /** Updates the active release channel scope and invalidates loaded changelogs if changed. */
@@ -1054,7 +1064,11 @@ export class GlinkStore {
     }));
 
     try {
-      const status = await this.client.getStatus(signal);
+      const status = await this.client.getStatus(signal, {
+        channel: this.snapshot.channel ?? undefined,
+        app: this.snapshot.app ?? undefined,
+        mode: this.snapshot.visibilityMode ?? undefined,
+      });
       if (this.destroyed || seq !== this.statusSeq) {
         return status;
       }
@@ -1121,6 +1135,12 @@ export class GlinkStore {
         return {
           ...prev,
           status: effectiveStatus,
+          // A new Intake count invalidates the corresponding cached pane.
+          // Keep the installed version digest until the running build changes.
+          changelogsLoaded: prev.changelogsLoaded && (!this.client.intake || Boolean(prev.digest) ||
+            prev.unreadChangelogsCount === effectiveStatus.unreadChangelogs),
+          requestsLoaded: prev.requestsLoaded && (!this.client.intake ||
+            prev.unreadRequestsCount === effectiveStatus.unreadRequests),
           emailProof: keepProof ? prev.emailProof : null,
           emailProofExpiresAt: keepProof ? prev.emailProofExpiresAt : null,
           needsDesktopAuth: false,
@@ -1240,6 +1260,7 @@ export class GlinkStore {
           ...prev,
           status: nextStatus,
           changelogs: applied.changelogs,
+          digest: res.digest,
           changelogsLoaded: true,
           unseenChangelogsCount: applied.unseenCount,
           unreadChangelogsCount: applied.unreadCount,
@@ -1331,7 +1352,12 @@ export class GlinkStore {
       this.commitChangelogOpToConfirmed(op);
       this.changelogsMutationRev++;
       this.statusMutationRev++;
-      this.setSnapshot((curr) => this.recomputeChangelogsSnapshot(curr));
+      this.setSnapshot((curr) => {
+        const next = this.recomputeChangelogsSnapshot(curr);
+        return this.client.intake && curr.digest && !ids
+          ? { ...next, digest: undefined, changelogsLoaded: false }
+          : next;
+      });
     } catch (err) {
       if (!this.destroyed && scopeSeq === this.changelogsSeq) {
         this.pendingChangelogOps = this.pendingChangelogOps.filter(
@@ -1383,6 +1409,7 @@ export class GlinkStore {
   }
 
   async fetchRequests(options?: {
+    cursor?: string;
     status?: GlinkRequestStatusFilter;
     signal?: AbortSignal;
   }): Promise<GlinkRequestListItem[]> {
@@ -1427,7 +1454,10 @@ export class GlinkStore {
       this.setSnapshot((prev) => {
         const baseSnapshot: GlinkSnapshot = {
           ...prev,
-          requests: res.requests,
+          requests: options?.cursor
+            ? [...prev.requests, ...res.requests.filter((item) => !prev.requests.some((old) => old.id === item.id))]
+            : res.requests,
+          nextRequestsCursor: res.nextCursor,
           requestsLoaded: true,
           unreadRequestsCount: res.unreadCount,
           loading: { ...prev.loading, requests: false },

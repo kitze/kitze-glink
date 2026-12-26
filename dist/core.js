@@ -1,11 +1,14 @@
 import {
   buildWidgetScriptTag,
   mountGlinkWidget
-} from "./chunk-5NW2D7UG.js";
+} from "./chunk-SKPDHEHC.js";
 import {
+  GLINK_INTAKE_MAX_BYTES,
   GlinkStore,
-  createGlinkStore
-} from "./chunk-6PRUEG3V.js";
+  createGlinkIntakeClient,
+  createGlinkStore,
+  solveGlinkPow
+} from "./chunk-OPE7XPCG.js";
 import {
   GLINK_ALLOWED_IMAGE_TYPES,
   GLINK_ALLOWED_UPLOAD_TYPES,
@@ -26,11 +29,12 @@ import {
   validateGlinkScopeToken,
   validateGlinkUploadFile,
   validateGlinkVisibilityMode
-} from "./chunk-2B3TMRXB.js";
+} from "./chunk-ONJIFVND.js";
 export {
   GLINK_ALLOWED_IMAGE_TYPES,
   GLINK_ALLOWED_UPLOAD_TYPES,
   GLINK_ALLOWED_VIDEO_TYPES,
+  GLINK_INTAKE_MAX_BYTES,
   GLINK_MAX_IMAGE_BYTES,
   GLINK_MAX_VIDEO_BYTES,
   GlinkApiError,
@@ -40,6 +44,7 @@ export {
   buildGlinkEmbedUrl,
   buildWidgetScriptTag,
   createGlinkClient,
+  createGlinkIntakeClient,
   createGlinkStore,
   extractOrigin,
   isAllowedRemoteUrl,
@@ -48,6 +53,7 @@ export {
   isGlinkVideoMime,
   isSafeMediaOrLinkUrl,
   mountGlinkWidget,
+  solveGlinkPow,
   validateGlinkScopeToken,
   validateGlinkUploadFile,
   validateGlinkVisibilityMode

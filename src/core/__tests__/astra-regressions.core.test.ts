@@ -195,7 +195,13 @@ function extractCssBlockTokens(css: string, blockHeader: string): Record<string,
   const re = /(--glink-[a-z-]+)\s*:\s*([^;]+);/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(block)) !== null) {
-    tokens[m[1]!] = m[2]!.trim();
+    // Resolve the stock palette when the host supplies no overrides.
+    const name = m[1]!.replace("--glink-palette-", "--glink-");
+    const value = m[2]!.trim();
+    tokens[name] = value.match(/#[a-f0-9]{6}/i)?.[0] ?? value;
+  }
+  if (tokens["--glink-bg-unread"]?.includes("--glink-bg-subtle")) {
+    tokens["--glink-bg-unread"] = tokens["--glink-bg-subtle"]!;
   }
   return tokens;
 }
@@ -205,6 +211,60 @@ describe("Package metadata, styles WCAG contrast, and dist bundle identity", () 
     expect(pkg.sideEffects).toEqual(["**/*.css"]);
     const distCss = await readWorkspaceFile("../../../dist/styles.css");
     expect(distCss).toContain(".glink-bell-trigger");
+  });
+
+  it("uses neutral unread surfaces, inherited host colors and an accent dot", async () => {
+    const css = await readWorkspaceFile("../../styles.css");
+    for (const selector of ['[data-glink-theme="light"]', '[data-glink-theme="dark"] {', '[data-glink-theme="auto"]:not(']) {
+      const tokens = extractCssBlockTokens(css, selector);
+      const [r, g, b] = hexToRgb(tokens["--glink-bg-unread"]!);
+      expect(r).toBe(g);
+      expect(g).toBe(b);
+    }
+    for (const selector of [".glink-request-row-unread", ".glink-changelog-card-unread"]) {
+      expect(css.split(selector)[1]?.split("}")[0]).toContain("background: var(--glink-bg-unread)");
+    }
+    expect(css).toContain("--glink-unread-dot: var(--glink-accent");
+    expect(css).toContain("var(--popover,");
+    expect(css).toContain("var(--border,");
+  });
+
+  it.each(["auto", "dark"])("keeps %s readable on a light host with a dark OS", async (theme) => {
+    const css = await readWorkspaceFile("../../styles.css");
+    const style = document.createElement("style");
+    const panel = document.createElement("div");
+    panel.dataset.glinkTheme = theme;
+    document.head.append(style);
+    document.body.append(panel);
+    try {
+      // jsdom does not expose a system theme. Include dark media rules in cascade order.
+      style.textContent = css;
+      const rules = Array.from(style.sheet!.cssRules);
+      const darkOS = rules.flatMap((rule) =>
+        rule instanceof CSSMediaRule && rule.conditionText.includes("prefers-color-scheme: dark")
+          ? Array.from(rule.cssRules, (inner) => inner.cssText)
+          : [rule.cssText],
+      );
+      style.textContent = "body { --popover: #ffffff; --popover-foreground: #000000; }" + darkOS.join("\n");
+      const computed = getComputedStyle(panel);
+      const token = (name: string) => computed.getPropertyValue("--glink-" + name).trim();
+      if (theme === "auto") {
+        expect(token("default-bg")).toContain("var(--popover,");
+        expect(token("default-fg")).toContain("var(--popover-foreground,");
+        expect(token("surface")).toContain("var(--glink-default-bg)");
+        expect(token("text")).toContain("var(--glink-default-fg)");
+        expect(token("default-bg-subtle")).toBe("color-mix(in srgb, var(--glink-text) 3%, var(--glink-surface))");
+        expect(token("bg-hover")).toContain("color-mix(in srgb, var(--glink-text) 6%, var(--glink-surface))");
+      } else {
+        expect(token("default-bg")).toBe("var(--glink-palette-bg)");
+        expect(token("default-fg")).toBe("var(--glink-palette-fg)");
+        expect(token("palette-bg")).toBe("#171717");
+        expect(contrastRatio(token("palette-fg"), token("bg-hover"))).toBeGreaterThan(4.5);
+      }
+    } finally {
+      panel.remove();
+      style.remove();
+    }
   });
 
   it("meets WCAG AA >= 4.5:1 normal-text contrast for badge and subtle/muted text in light and dark themes", async () => {
@@ -284,10 +344,10 @@ describe("GlinkStore optimistic rollback queue", () => {
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         return jsonResponse(makeStatus({ unreadChangelogs: 1, unseenChangelogs: 1, unreadRequests: 0, totalUnread: 1 }));
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         return jsonResponse({
           changelogs: [makeChangelog({ id: "chg_1", seen: false, read: false })],
           unseenCount: 1,
@@ -325,7 +385,7 @@ describe("GlinkStore optimistic rollback queue", () => {
     const store2 = createGlinkStore({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url === "/api/glink/changelogs") {
+        if (url === "/api/glink/changelogs?channel=stable") {
           return jsonResponse({
             changelogs: [makeChangelog({ id: "chg_1", seen: true, read: false })],
             unseenCount: 0,
@@ -359,7 +419,7 @@ describe("GlinkStore optimistic rollback queue", () => {
     const store3 = createGlinkStore({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url === "/api/glink/changelogs") {
+        if (url === "/api/glink/changelogs?channel=stable") {
           return jsonResponse({
             changelogs: [makeChangelog({ id: "chg_1", seen: true, read: false })],
             unseenCount: 0,
@@ -548,12 +608,12 @@ describe("GlinkStore stale fetches vs mutations, filters, counters, comments, po
     const store = createGlinkStore({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url === "/api/glink/status") {
+        if (url === "/api/glink/status?channel=stable") {
           return jsonResponse(
             makeStatus({ unreadChangelogs: 20, unseenChangelogs: 15, unreadRequests: 10, totalUnread: 30 }),
           );
         }
-        if (url === "/api/glink/changelogs") {
+        if (url === "/api/glink/changelogs?channel=stable") {
           return jsonResponse({
             changelogs: [
               makeChangelog({ id: "c1", seen: false, read: false }),
@@ -596,7 +656,7 @@ describe("GlinkStore stale fetches vs mutations, filters, counters, comments, po
     const store = createGlinkStore({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url === "/api/glink/status") {
+        if (url === "/api/glink/status?channel=stable") {
           return jsonResponse(
             makeStatus({ unreadChangelogs: 3, unseenChangelogs: 2, unreadRequests: 2, totalUnread: 5 }),
           );
@@ -786,7 +846,7 @@ describe("GlinkStore stale fetches vs mutations, filters, counters, comments, po
         if (url === "/api/glink/account/claim/confirm") {
           return jsonResponse({ claimedCount: 1, dismissedCount: 0, claimedIds: ["req_closed"], dismissedIds: [] });
         }
-        if (url === "/api/glink/status") {
+        if (url === "/api/glink/status?channel=stable") {
           return jsonResponse(makeStatus());
         }
         return jsonResponse({ ok: true });
@@ -842,7 +902,7 @@ describe("GlinkStore stale fetches vs mutations, filters, counters, comments, po
       const store = createGlinkStore({
         fetchImpl: async (input) => {
           const url = String(input);
-          if (url === "/api/glink/status") return dStatus.promise;
+          if (url === "/api/glink/status?channel=stable") return dStatus.promise;
           if (url.includes("/requests/")) return dThread.promise;
           if (url.includes("/verify/confirm")) return dVerify.promise;
           return jsonResponse({ ok: true });

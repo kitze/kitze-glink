@@ -10,14 +10,11 @@ import {
 import { isGlinkVideoMime } from "../core/client.js";
 import { isAllowedRemoteUrl, isSafeMediaOrLinkUrl } from "../core/embed.js";
 import type { GlinkAttachment } from "../core/types.js";
-import { useGlink, useGlinkThread, useGlinkUpload } from "./context.js";
+import { useComposerUploads } from "./composer.js";
+import { ClaimLink, PrivateMedia } from "./Intake.js";
+import { useGlink, useGlinkThread } from "./context.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
-import {
-  ArrowLeftIcon,
-  CheckIcon,
-  RotateCcwIcon,
-  SendIcon,
-} from "./icons.js";
+import { ArrowLeftIcon, CheckIcon, RotateCcwIcon, SendIcon } from "./icons.js";
 import { cn, formatRelativeDate } from "./utils.js";
 
 export interface GlinkThreadViewProps {
@@ -33,12 +30,16 @@ function AttachmentGrid({
   images: GlinkAttachment[];
   openExternalUrl?: (url: string) => Promise<void> | void;
 }) {
-  const safeImages = (images ?? []).filter((att) => isSafeMediaOrLinkUrl(att.url));
+  const safeImages = (images ?? []).filter(
+    (att) => att.requiresAuth || isSafeMediaOrLinkUrl(att.url),
+  );
   if (safeImages.length === 0) return null;
   return (
     <div className="glink-media-grid">
       {safeImages.map((att) =>
-        isGlinkVideoMime(att.mimeType) ? (
+        att.requiresAuth ? (
+          <PrivateMedia key={att.id} attachment={att} />
+        ) : isGlinkVideoMime(att.mimeType) ? (
           <video
             key={att.id}
             src={att.url}
@@ -89,7 +90,10 @@ function GlinkThreadViewInner({
   onBack,
   className,
 }: GlinkThreadViewProps) {
-  const { openExternalUrl } = useGlink();
+  const {
+    openExternalUrl,
+    client: { intake },
+  } = useGlink();
   const {
     thread,
     loading,
@@ -104,12 +108,12 @@ function GlinkThreadViewInner({
   const {
     uploads,
     uploading,
-    readyImageIds,
+    flush,
     error: uploadError,
     uploadFiles,
     removeUpload,
     clearUploads,
-  } = useGlinkUpload();
+  } = useComposerUploads();
 
   const [replyText, setReplyText] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -126,7 +130,13 @@ function GlinkThreadViewInner({
   const timeline = useMemo(() => {
     if (!thread) return [];
     const items: Array<
-      | { kind: "event"; id: string; createdAt: string; event: string; byOwner: boolean }
+      | {
+          kind: "event";
+          id: string;
+          createdAt: string;
+          event: string;
+          byOwner: boolean;
+        }
       | {
           kind: "comment";
           id: string;
@@ -159,7 +169,8 @@ function GlinkThreadViewInner({
     ];
 
     items.sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+      (a, b) =>
+        new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
     );
     return items;
   }, [thread]);
@@ -188,16 +199,19 @@ function GlinkThreadViewInner({
     if (!trimmed || submitting || uploading) return;
     setActionError(null);
     try {
+      const ids = await flush();
       await addComment({
         text: trimmed,
-        imageIds: readyImageIds.length > 0 ? readyImageIds : undefined,
+        imageIds: ids.length > 0 ? ids : undefined,
       });
       if (!mountedRef.current) return;
       setReplyText("");
       clearUploads();
     } catch (err) {
       if (!mountedRef.current) return;
-      setActionError(err instanceof Error ? err.message : "Failed to send reply.");
+      setActionError(
+        err instanceof Error ? err.message : "Failed to send reply.",
+      );
     }
   };
 
@@ -323,34 +337,37 @@ function GlinkThreadViewInner({
           </span>
         </div>
 
-        <div className="glink-thread-toolbar-right">
-          <button
-            type="button"
-            className="glink-btn glink-btn-ghost glink-btn-xs"
-            onClick={handleToggleRead}
-          >
-            <CheckIcon size={13} />
-            {thread.unread ? "Mark read" : "Mark unread"}
-          </button>
-          <button
-            type="button"
-            className="glink-btn glink-btn-secondary glink-btn-xs"
-            onClick={handleToggleClosed}
-            disabled={togglingState}
-          >
-            {thread.closed ? (
-              <>
-                <RotateCcwIcon size={12} />
-                Reopen
-              </>
-            ) : (
-              "Close"
-            )}
-          </button>
-        </div>
+        {!intake && (
+          <div className="glink-thread-toolbar-right">
+            <button
+              type="button"
+              className="glink-btn glink-btn-ghost glink-btn-xs"
+              onClick={handleToggleRead}
+            >
+              <CheckIcon size={13} />
+              {thread.unread ? "Mark read" : "Mark unread"}
+            </button>
+            <button
+              type="button"
+              className="glink-btn glink-btn-secondary glink-btn-xs"
+              onClick={handleToggleClosed}
+              disabled={togglingState}
+            >
+              {thread.closed ? (
+                <>
+                  <RotateCcwIcon size={12} />
+                  Reopen
+                </>
+              ) : (
+                "Close"
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="glink-thread-scroll">
+        {intake && !thread.claimed && <ClaimLink id={thread.id} />}
         <div className="glink-thread-op">
           <h3 className="glink-thread-title">{thread.title}</h3>
           <div className="glink-thread-meta">
@@ -393,7 +410,9 @@ function GlinkThreadViewInner({
                       {item.authorName}
                     </span>
                     {item.authorKind === "owner" && (
-                      <span className="glink-pill glink-pill-accent">Owner</span>
+                      <span className="glink-pill glink-pill-accent">
+                        Owner
+                      </span>
                     )}
                     <span className="glink-comment-time">
                       {formatRelativeDate(item.createdAt)}
@@ -417,35 +436,41 @@ function GlinkThreadViewInner({
         </div>
       )}
 
-      <form className="glink-reply-form" onSubmit={handleSubmit}>
-        <textarea
-          className="glink-textarea glink-reply-input"
-          rows={2}
-          placeholder="Write a reply…"
-          value={replyText}
-          onChange={(e) => setReplyText(e.target.value)}
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
-          disabled={submitting}
-        />
-        <div className="glink-reply-actions">
-          <GlinkAttachmentPicker
-            uploads={uploads}
-            onAddFiles={(files) => void uploadFiles(files)}
-            onRemove={removeUpload}
-            disabled={submitting}
-            compact
+      {thread.locked ? (
+        <div className="glink-empty">Replies are locked.</div>
+      ) : (
+        <form className="glink-reply-form" onSubmit={handleSubmit}>
+          <textarea
+            className="glink-textarea glink-reply-input"
+            maxLength={intake ? 4000 : undefined}
+            rows={2}
+            placeholder="Write a reply…"
+            value={replyText}
+            onChange={(e) => setReplyText(e.target.value)}
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
+            disabled={submitting || Boolean(intake && uploading)}
           />
-          <button
-            type="submit"
-            className="glink-btn glink-btn-primary glink-btn-xs"
-            disabled={!replyText.trim() || submitting || uploading}
-          >
-            <SendIcon size={12} />
-            {submitting ? "Sending…" : "Reply"}
-          </button>
-        </div>
-      </form>
+          <div className="glink-reply-actions">
+            <GlinkAttachmentPicker
+              intake={Boolean(intake)}
+              uploads={uploads}
+              onAddFiles={(files) => void uploadFiles(files)}
+              onRemove={removeUpload}
+              disabled={submitting || Boolean(intake && uploading)}
+              compact
+            />
+            <button
+              type="submit"
+              className="glink-btn glink-btn-primary glink-btn-xs"
+              disabled={!replyText.trim() || submitting || uploading}
+            >
+              <SendIcon size={12} />
+              {submitting ? "Sending…" : "Reply"}
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }
