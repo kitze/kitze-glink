@@ -284,7 +284,7 @@
   position: absolute;
   top: calc(100% + 8px);
   width: 400px;
-  max-width: calc(100vw - 24px);
+  max-width: var(--glink-popover-max-width, calc(100vw - 24px));
   max-height: 560px;
   display: flex;
   flex-direction: column;
@@ -298,11 +298,11 @@
 }
 
 .glink-popover-right {
-  right: 0;
+  right: var(--glink-popover-inset, 0px);
 }
 
 .glink-popover-left {
-  left: 0;
+  left: var(--glink-popover-inset, 0px);
 }
 
 .glink-popover-portaled {

@@ -136,6 +136,248 @@ function fixture(locked = false) {
   return { calls, fetchImpl };
 }
 
+describe("Intake reporter details", () => {
+  const email = () => screen.getByLabelText("Email (optional)");
+  const name = () => screen.getByLabelText("Name (optional)");
+  const change = (input: HTMLElement, value: string) =>
+    fireEvent.change(input, { target: { value } });
+
+  function setup(diagnosticsProvider?: () => string) {
+    const { fetchImpl, calls } = fixture();
+    const dialog = (
+      defaultReporterEmail?: string,
+      defaultReporterName?: string,
+      open = true,
+    ) => (
+      <GlinkProvider
+        intakeKey={intakeKey}
+        fetchImpl={fetchImpl}
+        pollIntervalMs={0}
+      >
+        <GlinkReportDialog
+          open={open}
+          onOpenChange={vi.fn()}
+          defaultReporterEmail={defaultReporterEmail}
+          defaultReporterName={defaultReporterName}
+          diagnosticsProvider={diagnosticsProvider}
+          defaultIncludeDiagnostics
+        />
+      </GlinkProvider>
+    );
+    const { rerender } = render(dialog());
+    return {
+      calls,
+      update: (...args: Parameters<typeof dialog>) => rerender(dialog(...args)),
+    };
+  }
+
+  async function submit(calls: ReturnType<typeof fixture>["calls"]) {
+    change(screen.getByLabelText("Title"), "Flicker");
+    change(screen.getByLabelText("Description"), "Resize window");
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    await screen.findByText("Report sent");
+    const posts = calls.filter(
+      (c) => c.path === "/reports" && c.init.method === "POST",
+    );
+    expect(posts).toHaveLength(1);
+    return JSON.parse(String(posts[0]!.init.body));
+  }
+
+  it("follows late defaults, account switches and removal until edited", async () => {
+    const { update } = setup();
+    await screen.findByRole("radio", { name: "Feature" });
+    expect(email()).toHaveValue("");
+    expect(name()).toHaveValue("");
+    update("ada@example.org", "Ada");
+    expect(email()).toHaveValue("ada@example.org");
+    expect(name()).toHaveValue("Ada");
+    update("bea@example.org", "Bea");
+    expect(email()).toHaveValue("bea@example.org");
+    expect(name()).toHaveValue("Bea");
+    update(undefined, "");
+    expect(email()).toHaveValue("");
+    expect(name()).toHaveValue("");
+    update("c@example.org", "C");
+    update("", undefined);
+    expect(email()).toHaveValue("");
+    expect(name()).toHaveValue("");
+  });
+
+  it("preserves independent edits and explicit clears until the next open", async () => {
+    const { update } = setup();
+    change(email(), "mine@example.org");
+    update("ada@example.org", "Ada");
+    expect(email()).toHaveValue("mine@example.org");
+    expect(name()).toHaveValue("Ada");
+    change(name(), "Custom");
+    change(email(), "");
+    update("bea@example.org", "Bea");
+    expect(email()).toHaveValue("");
+    expect(name()).toHaveValue("Custom");
+    change(name(), "");
+    update("cam@example.org", "Cam");
+    expect(name()).toHaveValue("");
+    update(undefined, undefined, false);
+    update("dee@example.org", "Dee");
+    expect(email()).toHaveValue("dee@example.org");
+    expect(name()).toHaveValue("Dee");
+    await screen.findByRole("radio", { name: "Feature" });
+  });
+
+  it("prefills a bell report from the provider and forwards late bell overrides", async () => {
+    const { fetchImpl, calls } = fixture();
+    const bell = (address?: string, displayName?: string) => (
+      <GlinkProvider
+        intakeKey={intakeKey}
+        fetchImpl={fetchImpl}
+        pollIntervalMs={0}
+        defaultReporterEmail="shared@example.org"
+        defaultReporterName="Shared"
+      >
+        <GlinkNotificationBell
+          defaultOpen
+          defaultReporterEmail={address}
+          defaultReporterName={displayName}
+        />
+      </GlinkProvider>
+    );
+    const { rerender } = render(bell());
+    fireEvent.click(await screen.findByRole("button", { name: "Report" }));
+    expect(email()).toHaveValue("shared@example.org");
+    expect(name()).toHaveValue("Shared");
+    rerender(bell(" a+bug@example.org ", " Ada Lovelace "));
+    expect(email()).toHaveValue(" a+bug@example.org ");
+    expect(name()).toHaveValue(" Ada Lovelace ");
+    expect(await submit(calls)).toMatchObject({
+      reporterEmail: "a+bug@example.org",
+      reporterName: "Ada Lovelace",
+    });
+  });
+
+  it("omits cleared and whitespace-only contacts even after defaults change", async () => {
+    const { update, calls } = setup();
+    update("ada@example.org", "Ada");
+    change(email(), "");
+    change(name(), "   ");
+    update("bea@example.org", "Bea");
+    const payload = await submit(calls);
+    expect(payload).not.toHaveProperty("reporterEmail");
+    expect(payload).not.toHaveProperty("reporterName");
+  });
+
+  it.each([
+    "user@localhost",
+    ".test@example.org",
+    "user@host..com",
+    "a b@example.org",
+    "Ada <ada@example.org>",
+    "a@@example.org",
+    "a@.example",
+    "a@example.",
+    "\u0085@example.com",
+    "a@example.\u0085",
+    "é".repeat(155) + "@example.org",
+  ])("submits without malformed email %s", async (invalid) => {
+    const { update, calls } = setup();
+    update(invalid, "Ada");
+    const payload = await submit(calls);
+    expect(payload).not.toHaveProperty("reporterEmail");
+    expect(payload.reporterName).toBe("Ada");
+  });
+
+  it.each([
+    ["Ada\nLovelace", "Ada Lovelace"],
+    ["Ada\r\nLovelace", "Ada Lovelace"],
+    ["Ada\u0000Lovelace", "AdaLovelace"],
+  ])("shows and sends the single-line version of %j", async (raw, expected) => {
+    const { update, calls } = setup();
+    update(undefined, raw);
+    expect(name()).toHaveValue(expected);
+    expect((await submit(calls)).reporterName).toBe(expected);
+  });
+
+  it("strips control characters from edited names", async () => {
+    const { calls } = setup();
+    change(name(), "Ada\u0000Lovelace");
+    expect((await submit(calls)).reporterName).toBe("AdaLovelace");
+  });
+
+  it.each(["e", "Al"])(
+    "keeps short names like %s and partial matches intact",
+    async (short) => {
+      const { update, calls } = setup(
+        () =>
+          "e Al MaxListeners _Max Max2 [redacted] MAX ADA@EXAMPLE.ORG Xada@example.org",
+      );
+      update("ada@example.org", short);
+      change(name(), "Max");
+      const payload = await submit(calls);
+      expect(payload.content).toContain(
+        "e Al MaxListeners _Max Max2 [redacted] [redacted] [redacted] Xada@example.org",
+      );
+    },
+  );
+
+  it("preserves existing and newly inserted redaction markers", async () => {
+    const { update, calls } = setup(() => "[redacted] ada@example.org");
+    update("ada@example.org", "redacted");
+    expect((await submit(calls)).content).toContain("[redacted] [redacted]");
+  });
+
+  it("matches longer contacts first", async () => {
+    const { update, calls } = setup(
+      () => "Max Person MAX max+bug@example.org maxXbug@example.org",
+    );
+    update("max+bug@example.org", "Max");
+    change(name(), "Max Person");
+    expect((await submit(calls)).content).toContain(
+      "[redacted] [redacted] [redacted] maxXbug@example.org",
+    );
+  });
+
+  it("keeps typed and default contacts out of storage, metadata and diagnostics", async () => {
+    const { fetchImpl, calls } = fixture();
+    const writes = vi.spyOn(localStorage, "setItem");
+    const contacts = [
+      "host@example.org",
+      "Host Person",
+      "typed@example.org",
+      "Typed Person",
+    ];
+    const diagnostics = vi.fn(() => "Build 42\n" + contacts.join("\n"));
+    render(
+      <GlinkProvider
+        intakeKey={intakeKey}
+        fetchImpl={fetchImpl}
+        pollIntervalMs={0}
+      >
+        <GlinkReportDialog
+          open
+          onOpenChange={vi.fn()}
+          defaultReporterEmail={contacts[0]}
+          defaultReporterName={contacts[1]}
+          diagnosticsProvider={diagnostics}
+          defaultIncludeDiagnostics
+        />
+      </GlinkProvider>,
+    );
+    change(email(), " typed@example.org ");
+    change(name(), " Typed Person ");
+    const payload = await submit(calls);
+    expect(payload.reporterEmail).toBe("typed@example.org");
+    expect(payload.reporterName).toBe("Typed Person");
+    expect(diagnostics).toHaveBeenCalledWith();
+    expect(payload.content).toContain("Build 42");
+    expect(writes).toHaveBeenCalled();
+    for (const contact of contacts) {
+      expect(JSON.stringify(writes.mock.calls)).not.toContain(contact);
+      expect(JSON.stringify([payload.content, payload.meta])).not.toContain(
+        contact,
+      );
+    }
+  });
+});
+
 describe("Direct mode", () => {
   it.each(["current", "initial", "downgrade", "upgrade"] as const)(
     "shows newer channel releases under an unread badge when the %s digest is empty",
@@ -336,8 +578,8 @@ describe("Direct mode", () => {
       content: "Resize window",
       categoryId: "f",
       attachmentIds: ["file"],
-      reporterEmail: "typo",
     });
+    expect(payload).not.toHaveProperty("reporterEmail");
     expect(payload.meta).toEqual({ os: "Linux" });
     expect(payload).not.toHaveProperty("emailProof");
     expect(calls.filter((c) => c.path === "/challenge")).toHaveLength(2);

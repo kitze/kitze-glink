@@ -318,6 +318,8 @@ describe("<GlinkReportDialog /> - Spotlight report, paste upload & inline 6-digi
           open
           onOpenChange={onOpenChange}
           defaultCategory="feature"
+          defaultReporterEmail="ignored@example.org"
+          defaultReporterName="Ignored"
           collectMeta={() => ({ appVersion: "2.4.0", route: "/editor" })}
           onSubmitted={onSubmitted}
         />
@@ -332,6 +334,9 @@ describe("<GlinkReportDialog /> - Spotlight report, paste upload & inline 6-digi
       );
     });
     expect(screen.queryByTestId("glink-verify-step")).not.toBeInTheDocument();
+
+    expect(screen.queryByLabelText("Email (optional)")).toBeNull();
+    expect(screen.queryByLabelText("Name (optional)")).toBeNull();
 
     // Fill title and paste image into description textarea
     fireEvent.change(screen.getByPlaceholderText("Summary"), {
@@ -368,6 +373,8 @@ describe("<GlinkReportDialog /> - Spotlight report, paste upload & inline 6-digi
     await waitFor(() => {
       expect(onSubmitted).toHaveBeenCalledTimes(1);
     });
+    expect(createdBody).not.toHaveProperty("reporterEmail");
+    expect(createdBody).not.toHaveProperty("reporterName");
     expect(createdBody).toMatchObject({
       title: "Export to SVG",
       content: "Would love vector export.",

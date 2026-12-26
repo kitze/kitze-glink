@@ -245,6 +245,7 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
         content: input.content,
         categoryId: input.categoryId,
         reporterEmail: input.reporterEmail,
+        reporterName: input.reporterName,
         attachmentIds: input.imageIds,
         meta: input.meta,
       });

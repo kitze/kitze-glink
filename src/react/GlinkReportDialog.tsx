@@ -10,8 +10,10 @@ import type { GlinkCategory, GlinkCreatedRequest } from "../core/types.js";
 import {
   useGlink,
   useGlinkAccount,
+  useGlinkContext,
   useGlinkRequests,
   useGlinkStatus,
+  type GlinkReporterDefaults,
   type GlinkThemeMode,
 } from "./context.js";
 import { ClaimLink } from "./Intake.js";
@@ -105,7 +107,118 @@ const FALLBACK_CATEGORIES: GlinkCategory[] = [
 export type GlinkDiagnosticsProvider = () =>
   Promise<string | null> | string | null;
 
-export interface GlinkReportDialogProps {
+// Intake accepts bare addresses with a dotted domain. Go's net/mail rejects
+// empty atoms, and the server measures the normalized address in UTF-8 bytes.
+function validReporterEmail(email: string): boolean {
+  if (!email || new TextEncoder().encode(email.toLowerCase()).length > 320)
+    return false;
+  const [local, domain, extra] = email.split("@");
+  if (!local || !domain?.includes(".") || extra !== undefined) return false;
+  const isAtom = (part: string) =>
+    part.length > 0 &&
+    !/[\u0000-\u0020\u007f-\u009f()<>\[\]:;\\,"]/u.test(part);
+  if (!local.split(".").every(isAtom)) return false;
+  if (domain.startsWith("[") && domain.endsWith("]")) {
+    const octets = domain.slice(1, -1).split(".");
+    return (
+      octets.length === 4 &&
+      octets.every(
+        (part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255,
+      )
+    );
+  }
+  return domain.split(".").every(isAtom);
+}
+
+function normalizeReporterName(name: string): string {
+  return name
+    .replace(/\r\n?|\n/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+
+function redactReporterContacts(
+  diagnostics: string,
+  email: string,
+  name: string,
+  defaults: GlinkReporterDefaults,
+): string {
+  const defaultName = defaults.defaultReporterName?.trim() ?? "";
+  const names = [name, defaultName, normalizeReporterName(defaultName)].filter(
+    (value) => Array.from(value).length >= 3,
+  );
+  const candidates = [
+    email,
+    defaults.defaultReporterEmail?.trim(),
+    ...names,
+  ].filter((value): value is string => !!value);
+  if (!candidates.length) return diagnostics;
+
+  // Match complete contacts before shorter prefixes, without revisiting replacements.
+  const alternatives = [...new Set(candidates)]
+    .sort((a, b) => b.length - a.length)
+    .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const contacts = new RegExp(
+    "\\[redacted\\]|(?<![\\p{L}\\p{N}_])(?:" +
+      alternatives +
+      ")(?![\\p{L}\\p{N}_])",
+    "giu",
+  );
+  return diagnostics.replace(contacts, "[redacted]");
+}
+
+function IntakeContactFields({
+  defaultReporterEmail,
+  defaultReporterName,
+  disabled,
+}: GlinkReporterDefaults & { disabled: boolean }) {
+  // Undefined follows the host. An empty string is an explicit user edit.
+  // Closing the dialog unmounts these fields and discards both edits.
+  const [editedEmail, setEditedEmail] = useState<string>();
+  const [editedName, setEditedName] = useState<string>();
+  const email =
+    editedEmail ?? defaultReporterEmail?.replace(/[\r\n]/g, " ") ?? "";
+  const name = normalizeReporterName(editedName ?? defaultReporterName ?? "");
+
+  return (
+    <>
+      <div className="glink-field">
+        <input
+          className="glink-input"
+          name="reporterName"
+          autoComplete="name"
+          aria-label="Name (optional)"
+          placeholder="Name (optional)"
+          disabled={disabled}
+          value={Array.from(name).slice(0, 100).join("")}
+          onChange={(e) => setEditedName(e.target.value)}
+        />
+      </div>
+      <div className="glink-field">
+        <input
+          className="glink-input"
+          name="reporterEmail"
+          inputMode="email"
+          autoComplete="email"
+          aria-label="Email (optional)"
+          placeholder="Email for replies (optional)"
+          disabled={disabled}
+          value={email}
+          onChange={(e) => setEditedEmail(e.target.value)}
+        />
+        {email.trim() && (
+          <small>
+            {validReporterEmail(email.trim())
+              ? "Check the address. Anyone with access to this inbox can claim the report."
+              : "Invalid email. The report will be sent without it."}
+          </small>
+        )}
+      </div>
+    </>
+  );
+}
+
+export interface GlinkReportDialogProps extends GlinkReporterDefaults {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultCategory?: "bug" | "feature" | "improvement" | (string & {});
@@ -133,6 +246,8 @@ export function GlinkReportDialog({
   diagnosticsProvider,
   diagnosticsTimeoutMs = DEFAULT_DIAGNOSTICS_TIMEOUT_MS,
   defaultIncludeDiagnostics = false,
+  defaultReporterEmail,
+  defaultReporterName,
   onSubmitted,
   theme: themeProp,
   className,
@@ -142,7 +257,11 @@ export function GlinkReportDialog({
     desktopMode,
     client: { intake },
   } = useGlink();
-  const [email, setEmail] = useState("");
+  const defaults = useGlinkContext();
+  const contactDefaults = {
+    defaultReporterEmail: defaultReporterEmail ?? defaults.defaultReporterEmail,
+    defaultReporterName: defaultReporterName ?? defaults.defaultReporterName,
+  };
   const [submitted, setSubmitted] = useState<
     (IntakeClaimLink & { id: string }) | null
   >(null);
@@ -266,7 +385,6 @@ export function GlinkReportDialog({
         dialogGenRef.current++;
         clearUploadsRef.current();
         setSubmitted(null);
-        setEmail("");
         setChallengeId(null);
         setOtpCode("");
         setResendCooldown(0);
@@ -400,7 +518,7 @@ export function GlinkReportDialog({
     }
   };
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (checkEmailProofExpiry()) return;
     if (authBlocked || busy || uploading) return;
@@ -426,6 +544,12 @@ export function GlinkReportDialog({
     const capturedCategoryId = usingRealCategories ? categoryId : undefined;
 
     const capturedEmailProof = emailProof ?? undefined;
+    // Capture only rendered Intake inputs before disabling the form.
+    const fields = intake ? new FormData(e.currentTarget) : null;
+    const email = fields?.get("reporterEmail")?.toString().trim() ?? "";
+    const name = normalizeReporterName(
+      fields?.get("reporterName")?.toString() ?? "",
+    ).trim();
 
     setError(null);
 
@@ -443,7 +567,14 @@ export function GlinkReportDialog({
         if (typeof rawDiagnostics === "string" && rawDiagnostics.trim()) {
           finalContent = appendDiagnosticsToContent(
             trimmedContent,
-            rawDiagnostics,
+            intake
+              ? redactReporterContacts(
+                  rawDiagnostics,
+                  email,
+                  name,
+                  contactDefaults,
+                )
+              : rawDiagnostics,
             maxContent,
           );
         }
@@ -469,7 +600,8 @@ export function GlinkReportDialog({
         content: finalContent,
         categoryId: capturedCategoryId,
         imageIds: ids.length ? ids : undefined,
-        ...(intake && email.trim() ? { reporterEmail: email.trim() } : {}),
+        ...(validReporterEmail(email) ? { reporterEmail: email } : {}),
+        ...(name ? { reporterName: name } : {}),
         meta,
         emailProof: capturedEmailProof,
       });
@@ -712,24 +844,7 @@ export function GlinkReportDialog({
                 </div>
 
                 {intake && (
-                  <div className="glink-field">
-                    <input
-                      className="glink-input"
-                      inputMode="email"
-                      autoComplete="email"
-                      aria-label="Email (optional)"
-                      placeholder="Email for replies (optional)"
-                      disabled={busy}
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                    />
-                    {email.trim() && (
-                      <small>
-                        Check the address. Anyone with access to this inbox can
-                        claim the report.
-                      </small>
-                    )}
-                  </div>
+                  <IntakeContactFields {...contactDefaults} disabled={busy} />
                 )}
                 <GlinkAttachmentPicker
                   intake={Boolean(intake)}
