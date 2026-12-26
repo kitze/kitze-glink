@@ -142,7 +142,7 @@ describe("Intake reporter details", () => {
   const change = (input: HTMLElement, value: string) =>
     fireEvent.change(input, { target: { value } });
 
-  function setup() {
+  function setup(diagnosticsProvider?: () => string) {
     const { fetchImpl, calls } = fixture();
     const dialog = (
       defaultReporterEmail?: string,
@@ -159,6 +159,8 @@ describe("Intake reporter details", () => {
           onOpenChange={vi.fn()}
           defaultReporterEmail={defaultReporterEmail}
           defaultReporterName={defaultReporterName}
+          diagnosticsProvider={diagnosticsProvider}
+          defaultIncludeDiagnostics
         />
       </GlinkProvider>
     );
@@ -272,6 +274,8 @@ describe("Intake reporter details", () => {
     "a@@example.org",
     "a@.example",
     "a@example.",
+    "\u0085@example.com",
+    "a@example.\u0085",
     "é".repeat(155) + "@example.org",
   ])("submits without malformed email %s", async (invalid) => {
     const { update, calls } = setup();
@@ -279,6 +283,56 @@ describe("Intake reporter details", () => {
     const payload = await submit(calls);
     expect(payload).not.toHaveProperty("reporterEmail");
     expect(payload.reporterName).toBe("Ada");
+  });
+
+  it.each([
+    ["Ada\nLovelace", "Ada Lovelace"],
+    ["Ada\r\nLovelace", "Ada Lovelace"],
+    ["Ada\u0000Lovelace", "AdaLovelace"],
+  ])("shows and sends the single-line version of %j", async (raw, expected) => {
+    const { update, calls } = setup();
+    update(undefined, raw);
+    expect(name()).toHaveValue(expected);
+    expect((await submit(calls)).reporterName).toBe(expected);
+  });
+
+  it("strips control characters from edited names", async () => {
+    const { calls } = setup();
+    change(name(), "Ada\u0000Lovelace");
+    expect((await submit(calls)).reporterName).toBe("AdaLovelace");
+  });
+
+  it.each(["e", "Al"])(
+    "keeps short names like %s and partial matches intact",
+    async (short) => {
+      const { update, calls } = setup(
+        () =>
+          "e Al MaxListeners _Max Max2 [redacted] MAX ADA@EXAMPLE.ORG Xada@example.org",
+      );
+      update("ada@example.org", short);
+      change(name(), "Max");
+      const payload = await submit(calls);
+      expect(payload.content).toContain(
+        "e Al MaxListeners _Max Max2 [redacted] [redacted] [redacted] Xada@example.org",
+      );
+    },
+  );
+
+  it("preserves existing and newly inserted redaction markers", async () => {
+    const { update, calls } = setup(() => "[redacted] ada@example.org");
+    update("ada@example.org", "redacted");
+    expect((await submit(calls)).content).toContain("[redacted] [redacted]");
+  });
+
+  it("matches longer contacts first", async () => {
+    const { update, calls } = setup(
+      () => "Max Person MAX max+bug@example.org maxXbug@example.org",
+    );
+    update("max+bug@example.org", "Max");
+    change(name(), "Max Person");
+    expect((await submit(calls)).content).toContain(
+      "[redacted] [redacted] [redacted] maxXbug@example.org",
+    );
   });
 
   it("keeps typed and default contacts out of storage, metadata and diagnostics", async () => {

@@ -2292,7 +2292,7 @@ function validReporterEmail(email) {
     return false;
   const [local, domain, extra] = email.split("@");
   if (!local || !domain?.includes(".") || extra !== void 0) return false;
-  const isAtom = (part) => part.length > 0 && !/[\u0000-\u0020\u007f()<>\[\]:;\\,"]/u.test(part);
+  const isAtom = (part) => part.length > 0 && !/[\u0000-\u0020\u007f-\u009f()<>\[\]:;\\,"]/u.test(part);
   if (!local.split(".").every(isAtom)) return false;
   if (domain.startsWith("[") && domain.endsWith("]")) {
     const octets = domain.slice(1, -1).split(".");
@@ -2302,6 +2302,27 @@ function validReporterEmail(email) {
   }
   return domain.split(".").every(isAtom);
 }
+function normalizeReporterName(name) {
+  return name.replace(/\r\n?|\n/g, " ").replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+function redactReporterContacts(diagnostics, email, name, defaults) {
+  const defaultName = defaults.defaultReporterName?.trim() ?? "";
+  const names = [name, defaultName, normalizeReporterName(defaultName)].filter(
+    (value) => Array.from(value).length >= 3
+  );
+  const candidates = [
+    email,
+    defaults.defaultReporterEmail?.trim(),
+    ...names
+  ].filter((value) => !!value);
+  if (!candidates.length) return diagnostics;
+  const alternatives = [...new Set(candidates)].sort((a, b) => b.length - a.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const contacts = new RegExp(
+    "\\[redacted\\]|(?<![\\p{L}\\p{N}_])(?:" + alternatives + ")(?![\\p{L}\\p{N}_])",
+    "giu"
+  );
+  return diagnostics.replace(contacts, "[redacted]");
+}
 function IntakeContactFields({
   defaultReporterEmail,
   defaultReporterName,
@@ -2310,7 +2331,7 @@ function IntakeContactFields({
   const [editedEmail, setEditedEmail] = useState7();
   const [editedName, setEditedName] = useState7();
   const email = editedEmail ?? defaultReporterEmail?.replace(/[\r\n]/g, " ") ?? "";
-  const name = editedName ?? defaultReporterName ?? "";
+  const name = normalizeReporterName(editedName ?? defaultReporterName ?? "");
   return /* @__PURE__ */ jsxs6(Fragment3, { children: [
     /* @__PURE__ */ jsx7("div", { className: "glink-field", children: /* @__PURE__ */ jsx7(
       "input",
@@ -2610,13 +2631,15 @@ function GlinkReportDialog({
     const capturedEmailProof = emailProof ?? void 0;
     const fields = intake ? new FormData(e.currentTarget) : null;
     const email = fields?.get("reporterEmail")?.toString().trim() ?? "";
-    const name = fields?.get("reporterName")?.toString().trim() ?? "";
+    const name = normalizeReporterName(
+      fields?.get("reporterName")?.toString() ?? ""
+    ).trim();
     setError(null);
     let finalContent = trimmedContent;
     if (diagnosticsProvider && includeDiagnostics) {
       setCollectingDiagnostics(true);
       try {
-        let rawDiagnostics = await collectDiagnosticsWithTimeout(
+        const rawDiagnostics = await collectDiagnosticsWithTimeout(
           diagnosticsProvider,
           diagnosticsTimeoutMs
         );
@@ -2624,23 +2647,14 @@ function GlinkReportDialog({
           return;
         }
         if (typeof rawDiagnostics === "string" && rawDiagnostics.trim()) {
-          if (intake) {
-            for (const value of [
-              email,
-              name,
-              ...Object.values(contactDefaults)
-            ]) {
-              const contact = value?.trim();
-              if (contact)
-                rawDiagnostics = rawDiagnostics.replaceAll(
-                  contact,
-                  "[redacted]"
-                );
-            }
-          }
           finalContent = appendDiagnosticsToContent(
             trimmedContent,
-            rawDiagnostics,
+            intake ? redactReporterContacts(
+              rawDiagnostics,
+              email,
+              name,
+              contactDefaults
+            ) : rawDiagnostics,
             maxContent
           );
         }
@@ -5037,4 +5051,4 @@ export {
   GlinkBugReporter,
   createGlinkSpotlightCommands
 };
-//# sourceMappingURL=chunk-2RY5J5VN.js.map
+//# sourceMappingURL=chunk-3INSDFFD.js.map

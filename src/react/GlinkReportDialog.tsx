@@ -115,7 +115,8 @@ function validReporterEmail(email: string): boolean {
   const [local, domain, extra] = email.split("@");
   if (!local || !domain?.includes(".") || extra !== undefined) return false;
   const isAtom = (part: string) =>
-    part.length > 0 && !/[\u0000-\u0020\u007f()<>\[\]:;\\,"]/u.test(part);
+    part.length > 0 &&
+    !/[\u0000-\u0020\u007f-\u009f()<>\[\]:;\\,"]/u.test(part);
   if (!local.split(".").every(isAtom)) return false;
   if (domain.startsWith("[") && domain.endsWith("]")) {
     const octets = domain.slice(1, -1).split(".");
@@ -129,6 +130,43 @@ function validReporterEmail(email: string): boolean {
   return domain.split(".").every(isAtom);
 }
 
+function normalizeReporterName(name: string): string {
+  return name
+    .replace(/\r\n?|\n/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+
+function redactReporterContacts(
+  diagnostics: string,
+  email: string,
+  name: string,
+  defaults: GlinkReporterDefaults,
+): string {
+  const defaultName = defaults.defaultReporterName?.trim() ?? "";
+  const names = [name, defaultName, normalizeReporterName(defaultName)].filter(
+    (value) => Array.from(value).length >= 3,
+  );
+  const candidates = [
+    email,
+    defaults.defaultReporterEmail?.trim(),
+    ...names,
+  ].filter((value): value is string => !!value);
+  if (!candidates.length) return diagnostics;
+
+  // Match complete contacts before shorter prefixes, without revisiting replacements.
+  const alternatives = [...new Set(candidates)]
+    .sort((a, b) => b.length - a.length)
+    .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const contacts = new RegExp(
+    "\\[redacted\\]|(?<![\\p{L}\\p{N}_])(?:" +
+      alternatives +
+      ")(?![\\p{L}\\p{N}_])",
+    "giu",
+  );
+  return diagnostics.replace(contacts, "[redacted]");
+}
+
 function IntakeContactFields({
   defaultReporterEmail,
   defaultReporterName,
@@ -140,7 +178,7 @@ function IntakeContactFields({
   const [editedName, setEditedName] = useState<string>();
   const email =
     editedEmail ?? defaultReporterEmail?.replace(/[\r\n]/g, " ") ?? "";
-  const name = editedName ?? defaultReporterName ?? "";
+  const name = normalizeReporterName(editedName ?? defaultReporterName ?? "");
 
   return (
     <>
@@ -509,7 +547,9 @@ export function GlinkReportDialog({
     // Capture only rendered Intake inputs before disabling the form.
     const fields = intake ? new FormData(e.currentTarget) : null;
     const email = fields?.get("reporterEmail")?.toString().trim() ?? "";
-    const name = fields?.get("reporterName")?.toString().trim() ?? "";
+    const name = normalizeReporterName(
+      fields?.get("reporterName")?.toString() ?? "",
+    ).trim();
 
     setError(null);
 
@@ -517,7 +557,7 @@ export function GlinkReportDialog({
     if (diagnosticsProvider && includeDiagnostics) {
       setCollectingDiagnostics(true);
       try {
-        let rawDiagnostics = await collectDiagnosticsWithTimeout(
+        const rawDiagnostics = await collectDiagnosticsWithTimeout(
           diagnosticsProvider,
           diagnosticsTimeoutMs,
         );
@@ -525,24 +565,16 @@ export function GlinkReportDialog({
           return;
         }
         if (typeof rawDiagnostics === "string" && rawDiagnostics.trim()) {
-          if (intake) {
-            // Host diagnostics can echo profile data even after an edit.
-            for (const value of [
-              email,
-              name,
-              ...Object.values(contactDefaults),
-            ]) {
-              const contact = value?.trim();
-              if (contact)
-                rawDiagnostics = rawDiagnostics.replaceAll(
-                  contact,
-                  "[redacted]",
-                );
-            }
-          }
           finalContent = appendDiagnosticsToContent(
             trimmedContent,
-            rawDiagnostics,
+            intake
+              ? redactReporterContacts(
+                  rawDiagnostics,
+                  email,
+                  name,
+                  contactDefaults,
+                )
+              : rawDiagnostics,
             maxContent,
           );
         }
