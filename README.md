@@ -184,7 +184,7 @@ Import the self-contained stylesheet once in your app entry (supports light, dar
 import "@kitze/glink/styles.css";
 ```
 
-## Direct reporting with Intake v1 (0.3.0)
+## Direct reporting with Intake v1 (0.3.1)
 
 Use a public project intake key in a secure context (HTTPS or localhost). No account, host credentials or email verification is required. Set the key on the provider to use the same bell, report dialog and threads without a BFF.
 
@@ -198,9 +198,17 @@ import "@kitze/glink/styles.css";
   appSlug="desktop"
   currentVersion={runningVersion}
 >
-  <GlinkNotificationBell requestsHelpText="Reports from this installation" />
+  <GlinkNotificationBell
+    requestsHelpText="Reports from this installation"
+    defaultReporterEmail={user?.email}
+    defaultReporterName={user?.name}
+  />
 </GlinkProvider>
 ```
+
+In Intake mode, `defaultReporterEmail` and `defaultReporterName` prefill optional, editable fields. Set them on `GlinkNotificationBell`, `GlinkUpdates` or `GlinkReportDialog`, or supply shared defaults on `GlinkProvider`. Pass `""` to override a provider default with a blank field.
+
+Each field follows account changes, including sign-out, until the user edits or clears it. Reopening the dialog restores the latest defaults. Submission trims both fields and skips blank values and invalid email addresses. Names are limited to 100 characters. Glink keeps contact fields out of local storage and diagnostics.
 
 - `baseOrigin` defaults to `https://glink.so`. Use a project intake key only. Direct mode omits cookies, ignores BFF headers and rejects redirects.
 - A 256-bit random reporter token gives access to this installation's private reports. Losing it loses access to unclaimed reports. Browser storage is readable by scripts on your origin. In Electron, pass a stable `reporterTokenStorage` adapter backed by main-process `safeStorage` and an `openExternalUrl` callback. Its `get()` returns the stored string, or `null` or `undefined` for a new installation. Its `set(token)` persists the string. Both can be async. Throw on storage errors. Never log tokens or claim links.

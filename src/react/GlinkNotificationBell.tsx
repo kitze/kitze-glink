@@ -19,6 +19,7 @@ import {
   useGlinkChangelogs,
   useGlinkRequests,
   useGlinkStatus,
+  type GlinkReporterDefaults,
   type GlinkThemeMode,
 } from "./context.js";
 import { useDialogFocus } from "./focus.js";
@@ -71,7 +72,7 @@ export type GlinkUpdatesTriggerProps =
     ref: Ref<HTMLButtonElement>;
   };
 
-export interface GlinkNotificationBellProps {
+export interface GlinkNotificationBellProps extends GlinkReporterDefaults {
   requestsHelpText?: ReactNode;
   defaultOpen?: boolean;
   open?: boolean;
@@ -240,6 +241,8 @@ function GlinkUpdatesSurface({
   collectMeta,
   diagnosticsProvider,
   defaultIncludeDiagnostics,
+  defaultReporterEmail,
+  defaultReporterName,
   align = "right",
   theme: themeProp,
   className,
@@ -468,21 +471,31 @@ function GlinkUpdatesSurface({
     }
   }, [isOpen, isUpdates, controlledTab, defaultTab, status, unreadRequests]);
 
-  // Dynamic positioning for portaled desktop popover
   const updatePopoverPosition = useCallback(() => {
-    if (
-      !isOpen ||
-      !shouldPortal ||
-      resolvedPresentation !== "popover" ||
-      !triggerRef.current ||
-      !popoverRef.current ||
-      !effectivePlacement
-    ) {
+    const popover = popoverRef.current;
+    if (!isOpen || resolvedPresentation !== "popover" || !popover) return;
+
+    if (!shouldPortal && rootRef.current) {
+      // Measure from the unshifted anchor so repeated updates cannot drift.
+      const root = rootRef.current.getBoundingClientRect();
+      const viewport = document.documentElement.clientWidth || window.innerWidth;
+      const padding = viewport <= 480 ? 12 : 8;
+      // Unlike 100vw, clientWidth excludes a vertical scrollbar.
+      popover.style.setProperty(
+        "--glink-popover-max-width",
+        `${viewport - 2 * padding}px`,
+      );
+      const edge = align === "left" ? root.left : viewport - root.right;
+      const maxEdge = viewport - popover.getBoundingClientRect().width - padding;
+      const clamped = Math.max(padding, Math.min(edge, maxEdge));
+      popover.style.setProperty("--glink-popover-inset", `${clamped - edge}px`);
       return;
     }
+
+    if (!triggerRef.current || !effectivePlacement) return;
     const next = computePortaledPopoverPosition(
       triggerRef.current.getBoundingClientRect(),
-      popoverRef.current.getBoundingClientRect(),
+      popover.getBoundingClientRect(),
       effectivePlacement,
       sideOffset,
       collisionPadding,
@@ -492,6 +505,7 @@ function GlinkUpdatesSurface({
     );
   }, [
     isOpen,
+    align,
     shouldPortal,
     resolvedPresentation,
     effectivePlacement,
@@ -500,7 +514,7 @@ function GlinkUpdatesSurface({
   ]);
 
   useIsomorphicLayoutEffect(() => {
-    if (!isOpen || !shouldPortal || resolvedPresentation !== "popover") {
+    if (!isOpen || resolvedPresentation !== "popover") {
       return;
     }
     updatePopoverPosition();
@@ -519,6 +533,7 @@ function GlinkUpdatesSurface({
     if (typeof ResizeObserver !== "undefined" && popoverRef.current) {
       resizeObserver = new ResizeObserver(handleReposition);
       resizeObserver.observe(popoverRef.current);
+      if (rootRef.current) resizeObserver.observe(rootRef.current);
     }
 
     return () => {
@@ -528,7 +543,6 @@ function GlinkUpdatesSurface({
     };
   }, [
     isOpen,
-    shouldPortal,
     resolvedPresentation,
     updatePopoverPosition,
     tab,
@@ -1415,6 +1429,8 @@ function GlinkUpdatesSurface({
           collectMeta={collectMeta}
           diagnosticsProvider={diagnosticsProvider}
           defaultIncludeDiagnostics={defaultIncludeDiagnostics}
+          defaultReporterEmail={defaultReporterEmail}
+          defaultReporterName={defaultReporterName}
           theme={resolvedTheme}
         />
       )}

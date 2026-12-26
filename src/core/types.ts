@@ -142,6 +142,7 @@ export interface GlinkRequestsResponse {
 
 export interface GlinkCreateRequestInput {
   reporterEmail?: string;
+  reporterName?: string;
   title: string;
   content: string;
   categoryId?: string;

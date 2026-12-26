@@ -1,10 +1,15 @@
-import { t as GlinkClientOptions, M as GlinkIntakeOptions, s as GlinkClient, a3 as GlinkVisibilityMode, f as GlinkAccountProfile, O as GlinkOAuthPopupResult, a2 as GlinkVerifyStart, a1 as GlinkVerifyConfirm, z as GlinkDesktopAuthConfirmInput, A as GlinkDesktopAuthSession, p as GlinkClaimHandoff, q as GlinkClaimPreview, o as GlinkClaimConfirmResult, W as GlinkStatus, aa as IntakeDigest, j as GlinkChangelog, g as GlinkApiError, N as GlinkListChangelogsOptions, S as GlinkRequestListItem, T as GlinkRequestStatusFilter, x as GlinkCreateRequestInput, y as GlinkCreatedRequest, X as GlinkThread, v as GlinkComment, a0 as GlinkUploadedFile, E as GlinkEmbedKind, I as GlinkEmbedTheme, H as GlinkEmbedPrefill } from './client-BouxkVEM.js';
-import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-J8bBt8a-.js';
+import { t as GlinkClientOptions, M as GlinkIntakeOptions, s as GlinkClient, a3 as GlinkVisibilityMode, f as GlinkAccountProfile, O as GlinkOAuthPopupResult, a2 as GlinkVerifyStart, a1 as GlinkVerifyConfirm, z as GlinkDesktopAuthConfirmInput, A as GlinkDesktopAuthSession, p as GlinkClaimHandoff, q as GlinkClaimPreview, o as GlinkClaimConfirmResult, W as GlinkStatus, aa as IntakeDigest, j as GlinkChangelog, g as GlinkApiError, N as GlinkListChangelogsOptions, S as GlinkRequestListItem, T as GlinkRequestStatusFilter, x as GlinkCreateRequestInput, y as GlinkCreatedRequest, X as GlinkThread, v as GlinkComment, a0 as GlinkUploadedFile, E as GlinkEmbedKind, I as GlinkEmbedTheme, H as GlinkEmbedPrefill } from './client-Ctx80d0J.js';
+import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-CS_HLSmk.js';
 import * as react from 'react';
 import { ReactNode, ButtonHTMLAttributes, Ref, ReactElement, SVGProps, CSSProperties } from 'react';
 
 type GlinkThemeMode = "light" | "dark" | "auto";
-interface GlinkProviderProps extends GlinkClientOptions {
+interface GlinkReporterDefaults {
+    /** Editable Intake contact fields. Ignored for BFF and desktop reports. */
+    defaultReporterEmail?: string;
+    defaultReporterName?: string;
+}
+interface GlinkProviderProps extends GlinkClientOptions, GlinkReporterDefaults {
     intakeKey?: string;
     baseOrigin?: string;
     appSlug?: string;
@@ -35,7 +40,7 @@ interface GlinkProviderProps extends GlinkClientOptions {
     visibilityMode?: GlinkVisibilityMode;
     children: ReactNode;
 }
-declare function GlinkProvider({ intakeKey, baseOrigin, appSlug, currentVersion, lastSeenVersion, reporterTokenStorage, store: externalStore, client, desktopMode, openExternalUrl, baseUrl, fetchImpl, credentials, headers, getHeaders, pollIntervalMs, refreshOnFocus, autoFetch, theme, channel, app, visibilityMode, children, }: GlinkProviderProps): react.JSX.Element;
+declare function GlinkProvider({ intakeKey, defaultReporterEmail, defaultReporterName, baseOrigin, appSlug, currentVersion, lastSeenVersion, reporterTokenStorage, store: externalStore, client, desktopMode, openExternalUrl, baseUrl, fetchImpl, credentials, headers, getHeaders, pollIntervalMs, refreshOnFocus, autoFetch, theme, channel, app, visibilityMode, children, }: GlinkProviderProps): react.JSX.Element;
 declare function useGlink(): {
     store: GlinkStore;
     client: GlinkClient;
@@ -156,7 +161,7 @@ declare function useGlinkAccount(): {
 };
 
 type GlinkDiagnosticsProvider = () => Promise<string | null> | string | null;
-interface GlinkReportDialogProps {
+interface GlinkReportDialogProps extends GlinkReporterDefaults {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     defaultCategory?: "bug" | "feature" | "improvement" | (string & {});
@@ -175,7 +180,7 @@ interface GlinkReportDialogProps {
     theme?: GlinkThemeMode;
     className?: string;
 }
-declare function GlinkReportDialog({ open, onOpenChange, defaultCategory, collectMeta, diagnosticsProvider, diagnosticsTimeoutMs, defaultIncludeDiagnostics, onSubmitted, theme: themeProp, className, }: GlinkReportDialogProps): react.JSX.Element | null;
+declare function GlinkReportDialog({ open, onOpenChange, defaultCategory, collectMeta, diagnosticsProvider, diagnosticsTimeoutMs, defaultIncludeDiagnostics, defaultReporterEmail, defaultReporterName, onSubmitted, theme: themeProp, className, }: GlinkReportDialogProps): react.JSX.Element | null;
 
 type GlinkBellTab = "changelogs" | "requests";
 type GlinkUpdatesBadgeMode = "dot" | "count" | "none";
@@ -191,7 +196,7 @@ interface GlinkUpdatesTriggerState {
 type GlinkUpdatesTriggerProps = ButtonHTMLAttributes<HTMLButtonElement> & {
     ref: Ref<HTMLButtonElement>;
 };
-interface GlinkNotificationBellProps {
+interface GlinkNotificationBellProps extends GlinkReporterDefaults {
     requestsHelpText?: ReactNode;
     defaultOpen?: boolean;
     open?: boolean;
