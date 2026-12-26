@@ -113,7 +113,7 @@
     <td width="33%" valign="top">
       <a href="https://openprose.ai?ref=kitze%2Fkitze-glink&amp;utm_medium=sponsor&amp;utm_source=kitze.io"><img src="https://media.gifs.so/sponsors/kitze-io/openprose.png" width="40" alt="OpenProse logo"></a><br>
       <strong><a href="https://openprose.ai?ref=kitze%2Fkitze-glink&amp;utm_medium=sponsor&amp;utm_source=kitze.io">OpenProse</a></strong><br>
-      Reliable, event-driven multiagent workflows — in Markdown.
+      Reliable, event-driven multiagent workflows - in Markdown.
     </td>
     <td width="33%" valign="top">
       <a href="https://opentweet.io?ref=kitze%2Fkitze-glink&amp;utm_medium=sponsor&amp;utm_source=kitze.io"><img src="https://media.gifs.so/sponsors/kitze-io/opentweet.png" width="40" alt="OpenTweet logo"></a><br>
@@ -170,7 +170,7 @@
 
 # @kitze/glink
 
-Zero-dependency TypeScript core client, `useSyncExternalStore` state store, and React 19 UI components for integrating Glink changelogs, Spotlight bug reporting, media uploads, OAuth 2.0 + PKCE account linking, 2-way claim handshakes, and themed embeds against a host app BFF (`/api/glink/*`).
+Zero-dependency TypeScript core client, `useSyncExternalStore` state store, and React 19 UI components for integrating Glink changelogs, Spotlight bug reporting, media uploads, OAuth 2.0 + PKCE account linking, 2-way claim handshakes, and themed embeds with Intake v1 or a host app BFF (`/api/glink/*`).
 
 ## Install
 
@@ -183,6 +183,57 @@ Import the self-contained stylesheet once in your app entry (supports light, dar
 ```ts
 import "@kitze/glink/styles.css";
 ```
+
+## Direct reporting with Intake v1 (0.3.0)
+
+Use a public project intake key in a secure context (HTTPS or localhost). No account, host credentials or email verification is required. Set the key on the provider to use the same bell, report dialog and threads without a BFF.
+
+```tsx
+import { GlinkProvider, GlinkNotificationBell } from "@kitze/glink/react";
+import "@kitze/glink/styles.css";
+
+<GlinkProvider
+  intakeKey={publicIntakeKey}
+  channel="stable"
+  appSlug="desktop"
+  currentVersion={runningVersion}
+  lastSeenVersion={previousVersion}
+>
+  <GlinkNotificationBell requestsHelpText="Reports from this installation" />
+</GlinkProvider>
+```
+
+- `baseOrigin` defaults to `https://glink.so`. Use a project intake key only. Direct mode omits cookies, ignores BFF headers and rejects redirects.
+- A 256-bit random reporter token gives access to this installation's private reports. Losing it loses access to unclaimed reports. Browser storage is readable by scripts on your origin. In Electron, pass a stable `reporterTokenStorage` adapter backed by main-process `safeStorage` and an `openExternalUrl` callback. Its `get()` returns a string or `null` for a new installation. Its `set(token)` persists the string. Both can be async. Throw on storage errors. Never log tokens or claim links.
+- Email is optional. Anyone who can read that inbox can claim the emailed report. The in-app link works once for one hour. Reissue it in the thread. Reports remain accessible after claiming.
+- Files stay local until submission. Attach up to five PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM files, each up to 5 MiB. The client solves a fresh Web Crypto challenge per upload and per report. Private attachment bytes are fetched by ID using both headers.
+- Status, list and digest always send a channel. Stable includes stable releases only. Beta also includes stable. Alpha includes all three. The server applies release classification and version ordering. Use `appSlug` to scope all three calls.
+- With `currentVersion`, the bell shows a combined digest. Omit `lastSeenVersion` to let the provider remember the version locally per scope. Pass an empty string on a first install if managing the previous version yourself. Initial, same-version and downgrade responses have no history. Omit both versions for a release list.
+- The provider seeds unread cursors from the first status response. Opening the bell never clears unread counts. Use **Mark all read** for releases or **Mark replies read** for owner replies. Intake has no per-item read mutations, close/reopen or BFF account actions.
+
+### Intake without React
+
+```ts
+import { createGlinkIntakeClient } from "@kitze/glink/core";
+
+const intake = createGlinkIntakeClient({
+  intakeKey: publicIntakeKey, channel: "stable", appSlug: "desktop",
+});
+const { report, claimUrl, claimExpiresAt } = await intake.createReport({
+  title: "Recording stops", content: "Stops after one minute.",
+});
+const thread = await intake.getReport(report.id);
+await intake.addComment(report.id, "Also happens offline.");
+const digest = await intake.getDigest("5.0.0", "15.0.0", "stable", "desktop");
+```
+
+Use `getCategories()`, `getReports({ cursor })`, `createClaimLink(id)`, `uploadAttachment(file)` and `getAttachment(id)` for custom UIs. For a badge, save the first `getStatus()` response's `checkedAt` and supply it to `getStatus({ since })`. Render `getChangelogs()` for history or pass the digest to `<GlinkDigestView digest={digest} />`.
+
+### Upgrading from 0.2.5
+
+Remove local bell patches when upgrading. The bell includes the Updates and feedback title and accessible label, My requests tab, optional `requestsHelpText`, signed-out footer handling and desktop OTP focus. The desktop auth panel accepts `initialEmail`. Existing BFF and desktop providers keep their authentication flow. Their status and changelog GETs now include `channel` (default `stable`). Forward channel, app and visibility mode in the BFF.
+
+The popover uses neutral unread surfaces, an accent dot and hairline borders. Set `--glink-bg`, `--glink-bg-subtle`, `--glink-fg`, `--glink-border` and `--glink-accent` on a shared ancestor of the trigger and portal. The default palette also reads host color values such as `--popover`, `--popover-foreground`, `--muted`, `--border` and `--primary`.
 
 ## Quick Start: Zero-Backend Bug Reporter
 
@@ -274,7 +325,7 @@ function Header() {
 
 ### Seen vs Manual Read Semantics
 
-Opening the **What's new** tab calls `POST /api/glink/changelogs/seen` only (`seen_at`). The red unread count on `<GlinkNotificationBell />` stays visible until the user explicitly clicks **Mark read** (per item) or **Mark all read**. Items can be toggled back with **Mark unread** (`DELETE /api/glink/changelogs/read`).
+In BFF mode, opening the **What's new** tab calls `POST /api/glink/changelogs/seen` only (`seen_at`). The red unread count on `<GlinkNotificationBell />` stays visible until the user explicitly clicks **Mark read** (per item) or **Mark all read**. Items can be toggled back with **Mark unread** (`DELETE /api/glink/changelogs/read`).
 
 ### Inline 6-Digit Email Verification
 
@@ -388,7 +439,7 @@ const embedUrl = buildGlinkEmbedUrl({
 - Merges host credentials from `getAuthHeaders()` and falls back to the persisted `glk_desk_` Bearer token from `tokenStorage` only if `Authorization` was not already set.
 - Replaces OAuth popups with RFC 8252 system-browser OAuth (`POST /desktop/oauth/start` → `openExternalUrl(authorizeUrl)` → `GET /desktop/oauth/poll` with `X-Glink-Poll-Token` header).
 - Routes external changelog and claim links through `openExternalUrl`.
-- Shows an inline 2-step email OTP panel inside `<GlinkReportDialog />` and `<GlinkNotificationBell />` only when an unlicensed desktop user receives `401`.
+- Shows an inline 2-step email OTP panel inside `<GlinkReportDialog />` and `<GlinkNotificationBell />` on desktop authorization failure. My requests also prompts when the reporting email is unverified and no Glink account is linked.
 
 ### Electron Example: Mindy (ReleaseFlow License + Free Desktop OTP Fallback)
 
@@ -464,11 +515,11 @@ export function SizzyToolbar() {
 
 ## Exports
 
-- `@kitze/glink` — Core + Desktop + React re-exports
-- `@kitze/glink/core` — `createGlinkClient`, `GlinkStore`, `createGlinkStore`, `buildGlinkEmbedUrl` (`buildEmbedUrl`), `buildWidgetScriptTag`, `mountGlinkWidget`, `validateGlinkScopeToken`, `validateGlinkUploadFile`, `GlinkApiError`, and full wire types (zero React dependency)
-- `@kitze/glink/desktop` — `createDesktopGlinkClient`, `isDesktopClient`, `createMemoryTokenStorage`, `createLocalStorageTokenStorage`, and desktop contract types (zero React dependency)
-- `@kitze/glink/react` — `GlinkProvider`, hooks (`useGlink`, `useGlinkStatus`, `useGlinkBell`, `useGlinkChangelogs`, `useGlinkRequests`, `useGlinkThread`, `useGlinkUpload`, `useGlinkAccount`), components (`GlinkNotificationBell`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`), and `createGlinkSpotlightCommands`
-- `@kitze/glink/styles.css` — Themeable stylesheet using `--glink-*` CSS custom properties
+- `@kitze/glink` - Core + Desktop + React re-exports
+- `@kitze/glink/core` - `createGlinkClient`, `GlinkStore`, `createGlinkStore`, `buildGlinkEmbedUrl` (`buildEmbedUrl`), `buildWidgetScriptTag`, `mountGlinkWidget`, `validateGlinkScopeToken`, `validateGlinkUploadFile`, `GlinkApiError`, and full wire types (zero React dependency)
+- `@kitze/glink/desktop` - `createDesktopGlinkClient`, `isDesktopClient`, `createMemoryTokenStorage`, `createLocalStorageTokenStorage`, and desktop contract types (zero React dependency)
+- `@kitze/glink/react` - `GlinkProvider`, hooks (`useGlink`, `useGlinkStatus`, `useGlinkBell`, `useGlinkChangelogs`, `useGlinkRequests`, `useGlinkThread`, `useGlinkUpload`, `useGlinkAccount`), components (`GlinkNotificationBell`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`), and `createGlinkSpotlightCommands`
+- `@kitze/glink/styles.css` - Themeable stylesheet using `--glink-*` CSS custom properties
 
 ## License
 

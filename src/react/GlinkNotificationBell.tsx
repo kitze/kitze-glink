@@ -22,6 +22,7 @@ import {
   type GlinkThemeMode,
 } from "./context.js";
 import { useDialogFocus } from "./focus.js";
+import { GlinkDigestView } from "./Intake.js";
 import { GlinkClaimModal } from "./GlinkClaimModal.js";
 import { GlinkDesktopAuthPanel } from "./GlinkDesktopAuthPanel.js";
 import {
@@ -71,6 +72,7 @@ export type GlinkUpdatesTriggerProps =
   };
 
 export interface GlinkNotificationBellProps {
+  requestsHelpText?: ReactNode;
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -112,8 +114,7 @@ const useIsomorphicLayoutEffect =
 
 function getIsNarrowViewport(): boolean {
   return (
-    typeof window !== "undefined" &&
-    window.innerWidth < MOBILE_SHEET_BREAKPOINT
+    typeof window !== "undefined" && window.innerWidth < MOBILE_SHEET_BREAKPOINT
   );
 }
 
@@ -228,6 +229,7 @@ interface GlinkUpdatesSurfaceProps extends GlinkNotificationBellProps {
 
 function GlinkUpdatesSurface({
   variant,
+  requestsHelpText,
   defaultOpen = false,
   open: controlledOpen,
   onOpenChange,
@@ -259,6 +261,7 @@ function GlinkUpdatesSurface({
 
   const {
     store,
+    client: { intake },
     theme: providerTheme,
     autoFetch,
     desktopMode,
@@ -274,6 +277,7 @@ function GlinkUpdatesSurface({
     useGlinkBell();
   const {
     changelogs,
+    digest,
     loaded: changelogsLoaded,
     channel,
     app,
@@ -288,6 +292,7 @@ function GlinkUpdatesSurface({
   } = useGlinkChangelogs();
   const {
     requests,
+    nextCursor,
     loaded: requestsLoaded,
     loading: requestsLoading,
     error: requestsError,
@@ -311,15 +316,11 @@ function GlinkUpdatesSurface({
   const effectivePresentationMode: GlinkUpdatesPresentation =
     presentation ?? (isUpdates ? "auto" : "popover");
 
-  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
-    getIsNarrowViewport,
-  );
+  const [isNarrowViewport, setIsNarrowViewport] =
+    useState<boolean>(getIsNarrowViewport);
 
   useEffect(() => {
-    if (
-      effectivePresentationMode !== "auto" ||
-      typeof window === "undefined"
-    ) {
+    if (effectivePresentationMode !== "auto" || typeof window === "undefined") {
       return;
     }
     const updateViewport = () => {
@@ -353,9 +354,9 @@ function GlinkUpdatesSurface({
 
   const shouldPortal = Boolean(
     isUpdates ||
-      effectivePlacement !== undefined ||
-      resolvedPresentation === "sheet" ||
-      portalContainer !== undefined,
+    effectivePlacement !== undefined ||
+    resolvedPresentation === "sheet" ||
+    portalContainer !== undefined,
   );
 
   const portalTarget: HTMLElement | null = shouldPortal
@@ -413,8 +414,16 @@ function GlinkUpdatesSurface({
   const statusAttemptedOnOpenRef = useRef(false);
 
   const isDisabled = Boolean(status && !status.enabled);
-  const showDesktopAuth = desktopMode && needsDesktopAuth;
-  const showReportButton = !showDesktopAuth && (!status || status.canReport);
+  const inRequests = tab === "requests";
+  const verifyRequests =
+    inRequests &&
+    ((status && !status.emailVerified && !glinkAccount) ||
+      requestsError?.code === "EMAIL_NOT_VERIFIED" ||
+      requestsError?.code === "EMAIL_PROOF_EXPIRED");
+  const showDesktopAuth =
+    desktopMode && Boolean(needsDesktopAuth || verifyRequests);
+  const showReportButton =
+    !showDesktopAuth && Boolean(intake || status?.canReport);
 
   useDialogFocus(isOpen && !isDisabled, popoverRef, {
     trapFocus: true,
@@ -602,7 +611,8 @@ function GlinkUpdatesSurface({
     ) {
       void refreshChangelogs().catch(() => {});
     } else if (
-      tab === "requests" &&
+      inRequests &&
+      !showDesktopAuth &&
       !requestsLoaded &&
       !requestsLoading &&
       !requestsError
@@ -618,6 +628,8 @@ function GlinkUpdatesSurface({
     statusError,
     refreshStatus,
     tab,
+    inRequests,
+    showDesktopAuth,
     changelogsLoaded,
     changelogsLoading,
     changelogsError,
@@ -742,7 +754,7 @@ function GlinkUpdatesSurface({
   }
 
   const baseAriaLabel =
-    ariaLabel ?? (isUpdates ? "Updates & feedback" : "Notifications");
+    ariaLabel ?? (isUpdates ? "Updates & feedback" : "Updates and feedback");
   const triggerAriaLabel =
     isUpdates || ariaLabel !== undefined
       ? buildUnreadAriaLabel(
@@ -752,12 +764,11 @@ function GlinkUpdatesSurface({
           unreadRequests,
         )
       : totalUnread > 0
-        ? `Notifications (${totalUnread} unread)`
-        : "Notifications";
+        ? `Updates and feedback (${totalUnread} unread)`
+        : "Updates and feedback";
 
-  const dialogAriaLabel =
-    ariaLabel ?? (isUpdates ? "Updates & feedback" : "Glink notifications");
-  const requestsTabLabel = isUpdates ? "My requests" : "Requests";
+  const dialogAriaLabel = baseAriaLabel;
+  const requestsTabLabel = "My requests";
   const reportButtonLabel = isUpdates ? "Send feedback" : "Report";
   const resolvedIcon =
     icon !== undefined ? (
@@ -780,6 +791,7 @@ function GlinkUpdatesSurface({
     ref: triggerRef,
     type: "button",
     onClick: handleToggleOpen,
+    title: triggerAriaLabel,
     "aria-label": triggerAriaLabel,
     "aria-expanded": isOpen,
     "aria-haspopup": "dialog",
@@ -849,10 +861,16 @@ function GlinkUpdatesSurface({
         </div>
       </div>
 
+      {inRequests &&
+        (showDesktopAuth || !selectedRequestId) &&
+        requestsHelpText && (
+          <p className="glink-requests-help">{requestsHelpText}</p>
+        )}
       <div className="glink-popover-body">
         {showDesktopAuth ? (
           <div className="glink-desktop-auth-pane">
             <GlinkDesktopAuthPanel
+              initialEmail={reportingEmail ?? ""}
               onAuthenticated={() => {
                 seenSentOnOpenRef.current = false;
               }}
@@ -897,6 +915,8 @@ function GlinkUpdatesSurface({
               <div className="glink-alert glink-alert-error">
                 {changelogsError.message}
               </div>
+            ) : digest ? (
+              <GlinkDigestView digest={digest} />
             ) : changelogs.length === 0 ? (
               <div className="glink-empty">No updates yet.</div>
             ) : (
@@ -927,22 +947,26 @@ function GlinkUpdatesSurface({
                         </span>
                       </div>
 
-                      <button
-                        type="button"
-                        className="glink-btn glink-btn-ghost glink-btn-xs"
-                        onClick={() => {
-                          if (item.read) {
-                            void markChangelogsUnread([item.id]).catch(
-                              () => {},
-                            );
-                          } else {
-                            void markChangelogsRead([item.id]).catch(() => {});
-                          }
-                        }}
-                      >
-                        <CheckIcon size={12} />
-                        {item.read ? "Mark unread" : "Mark read"}
-                      </button>
+                      {!intake && (
+                        <button
+                          type="button"
+                          className="glink-btn glink-btn-ghost glink-btn-xs"
+                          onClick={() => {
+                            if (item.read) {
+                              void markChangelogsUnread([item.id]).catch(
+                                () => {},
+                              );
+                            } else {
+                              void markChangelogsRead([item.id]).catch(
+                                () => {},
+                              );
+                            }
+                          }}
+                        >
+                          <CheckIcon size={12} />
+                          {item.read ? "Mark unread" : "Mark read"}
+                        </button>
+                      )}
                     </div>
 
                     {isSafeMediaOrLinkUrl(item.url) ? (
@@ -1048,14 +1072,37 @@ function GlinkUpdatesSurface({
           />
         ) : (
           <div className="glink-requests-pane">
-            {requestsLoading && requests.length === 0 ? (
+            {intake && unreadRequests > 0 && (
+              <div className="glink-pane-bar">
+                <span className="glink-pane-count">
+                  {unreadRequests} unread
+                </span>
+                <button
+                  type="button"
+                  className="glink-btn glink-btn-ghost glink-btn-xs"
+                  onClick={() => {
+                    store.client.markRepliesRead?.();
+                    void refreshStatus().catch(() => {});
+                    void refreshRequests().catch(() => {});
+                  }}
+                >
+                  Mark replies read
+                </button>
+              </div>
+            )}
+            {((!requestsLoaded && !requestsError) || requestsLoading) &&
+            requests.length === 0 ? (
               <div className="glink-empty">Loading requests…</div>
             ) : requestsError && requests.length === 0 ? (
               <div className="glink-alert glink-alert-error">
                 {requestsError.message}
               </div>
             ) : requests.length === 0 ? (
-              <div className="glink-empty">No requests yet.</div>
+              <div className="glink-empty">
+                No requests yet.
+                {showReportButton &&
+                  ` Use ${reportButtonLabel} to send your first one.`}
+              </div>
             ) : (
               <ul className="glink-request-list">
                 {requests.map((req) => (
@@ -1081,9 +1128,10 @@ function GlinkUpdatesSurface({
                       <div className="glink-request-top">
                         <span className="glink-request-title">{req.title}</span>
                         {req.unread && (
-                          <span className="glink-pill glink-pill-unread">
-                            {formatUnreadReason(req.unreadReason)}
-                          </span>
+                          <span
+                            className="glink-unread-dot"
+                            aria-label={formatUnreadReason(req.unreadReason)}
+                          />
                         )}
                       </div>
 
@@ -1119,138 +1167,165 @@ function GlinkUpdatesSurface({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      className="glink-icon-btn glink-request-read-btn"
-                      title={req.unread ? "Mark read" : "Mark unread"}
-                      aria-label={
-                        req.unread
-                          ? `Mark ${req.title} read`
-                          : `Mark ${req.title} unread`
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (req.unread) {
-                          void markRequestRead(req.id).catch(() => {});
-                        } else {
-                          void markRequestUnread(req.id).catch(() => {});
+                    {!intake && (
+                      <button
+                        type="button"
+                        className="glink-icon-btn glink-request-read-btn"
+                        title={req.unread ? "Mark read" : "Mark unread"}
+                        aria-label={
+                          req.unread
+                            ? `Mark ${req.title} read`
+                            : `Mark ${req.title} unread`
                         }
-                      }}
-                    >
-                      <CheckIcon size={13} />
-                    </button>
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (req.unread) {
+                            void markRequestRead(req.id).catch(() => {});
+                          } else {
+                            void markRequestUnread(req.id).catch(() => {});
+                          }
+                        }}
+                      >
+                        <CheckIcon size={13} />
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
+            )}
+            {intake && nextCursor && (
+              <button
+                type="button"
+                className="glink-btn glink-btn-ghost"
+                disabled={requestsLoading}
+                onClick={() =>
+                  void store
+                    .fetchRequests({ cursor: nextCursor })
+                    .catch(() => {})
+                }
+              >
+                {requestsLoading ? "Loading…" : "Load more"}
+              </button>
+            )}
+            {requestsError && requests.length > 0 && (
+              <div role="alert" className="glink-alert glink-alert-error">
+                {requestsError.message}
+              </div>
             )}
           </div>
         )}
       </div>
 
-      {!showDesktopAuth && (
-        <div className="glink-popover-footer-wrap">
-          <div className="glink-popover-footer">
-            {glinkAccount ? (
-              <>
-                <span className="glink-account-label" title={glinkAccount.email}>
-                  Connected as{" "}
-                  <strong>
-                    {glinkAccount.username
-                      ? `@${glinkAccount.username}`
-                      : glinkAccount.email}
-                  </strong>
-                </span>
-                <div className="glink-account-actions">
-                  <button
-                    type="button"
-                    className="glink-link-btn"
-                    onClick={() => setClaimOpen(true)}
+      {!intake &&
+        !showDesktopAuth &&
+        (inRequests || hasDesktopSession || glinkAccount) && (
+          <div className="glink-popover-footer-wrap">
+            <div className="glink-popover-footer">
+              {glinkAccount ? (
+                <>
+                  <span
+                    className="glink-account-label"
+                    title={glinkAccount.email}
                   >
-                    Claim requests
-                  </button>
-                  <span className="glink-dot-sep">·</span>
-                  <button
-                    type="button"
-                    className="glink-link-btn"
-                    onClick={handleDisconnect}
-                    disabled={disconnecting}
+                    Connected as{" "}
+                    <strong>
+                      {glinkAccount.username
+                        ? `@${glinkAccount.username}`
+                        : glinkAccount.email}
+                    </strong>
+                  </span>
+                  <div className="glink-account-actions">
+                    <button
+                      type="button"
+                      className="glink-link-btn"
+                      onClick={() => setClaimOpen(true)}
+                    >
+                      Link past reports
+                    </button>
+                    <span className="glink-dot-sep">·</span>
+                    <button
+                      type="button"
+                      className="glink-link-btn"
+                      onClick={handleDisconnect}
+                      disabled={disconnecting}
+                    >
+                      {disconnecting ? "Disconnecting…" : "Disconnect"}
+                    </button>
+                    {desktopMode && hasDesktopSession && (
+                      <>
+                        <span className="glink-dot-sep">·</span>
+                        <button
+                          type="button"
+                          className="glink-link-btn"
+                          onClick={handleSignOutDesktop}
+                          disabled={signingOutDesktop}
+                        >
+                          {signingOutDesktop ? "Signing out…" : "Sign out"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span
+                    className="glink-account-label"
+                    title={reportingEmail ?? undefined}
                   >
-                    {disconnecting ? "Disconnecting…" : "Disconnect"}
-                  </button>
-                  {desktopMode && hasDesktopSession && (
-                    <>
-                      <span className="glink-dot-sep">·</span>
-                      <button
-                        type="button"
-                        className="glink-link-btn"
-                        onClick={handleSignOutDesktop}
-                        disabled={signingOutDesktop}
-                      >
-                        {signingOutDesktop ? "Signing out…" : "Sign out"}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <span
-                  className="glink-account-label"
-                  title={reportingEmail ?? undefined}
-                >
-                  {reportingEmail ? (
-                    <>
-                      Reporting as <strong>{reportingEmail}</strong>
-                    </>
-                  ) : (
-                    "Glink account"
-                  )}
-                </span>
-                <div className="glink-account-actions">
-                  <button
-                    type="button"
-                    className="glink-link-btn"
-                    onClick={handleConnect}
-                    disabled={connecting}
-                  >
-                    {connecting ? "Connecting…" : "Sign in with Glink"}
-                  </button>
-                  {reportingEmail && (
-                    <>
-                      <span className="glink-dot-sep">·</span>
-                      <button
-                        type="button"
-                        className="glink-link-btn"
-                        onClick={() => setClaimOpen(true)}
-                      >
-                        Claim on Glink
-                      </button>
-                    </>
-                  )}
-                  {desktopMode && hasDesktopSession && (
-                    <>
-                      <span className="glink-dot-sep">·</span>
-                      <button
-                        type="button"
-                        className="glink-link-btn"
-                        onClick={handleSignOutDesktop}
-                        disabled={signingOutDesktop}
-                      >
-                        {signingOutDesktop ? "Signing out…" : "Sign out"}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </>
+                    {reportingEmail ? (
+                      <>
+                        Reporting as <strong>{reportingEmail}</strong>
+                      </>
+                    ) : (
+                      "Glink account"
+                    )}
+                  </span>
+                  <div className="glink-account-actions">
+                    <button
+                      type="button"
+                      className="glink-link-btn"
+                      title="Linking a Glink account is optional."
+                      onClick={handleConnect}
+                      disabled={connecting}
+                    >
+                      {connecting ? "Connecting…" : "Link Glink account"}
+                    </button>
+                    {reportingEmail && (
+                      <>
+                        <span className="glink-dot-sep">·</span>
+                        <button
+                          type="button"
+                          className="glink-link-btn"
+                          onClick={() => setClaimOpen(true)}
+                        >
+                          Link past reports
+                        </button>
+                      </>
+                    )}
+                    {desktopMode && hasDesktopSession && (
+                      <>
+                        <span className="glink-dot-sep">·</span>
+                        <button
+                          type="button"
+                          className="glink-link-btn"
+                          onClick={handleSignOutDesktop}
+                          disabled={signingOutDesktop}
+                        >
+                          {signingOutDesktop ? "Signing out…" : "Sign out"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+            {accountError && (
+              <div className="glink-footer-error" role="alert">
+                {accountError}
+              </div>
             )}
           </div>
-          {accountError && (
-            <div className="glink-footer-error" role="alert">
-              {accountError}
-            </div>
-          )}
-        </div>
-      )}
+        )}
     </>
   );
 

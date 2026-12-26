@@ -1,3 +1,124 @@
+interface IntakeTokenStore {
+    get(): string | null | Promise<string | null>;
+    set(token: string): void | Promise<void>;
+}
+interface IntakeAttachment {
+    id: string;
+    url: string;
+    mimeType: string;
+    fileSize: number;
+    requiresAuth: boolean;
+}
+interface IntakeComment {
+    id: string;
+    text: string;
+    createdAt: string;
+    mine: boolean;
+    author: {
+        kind: "reporter" | "owner" | "user" | "guest";
+        name?: string;
+        avatarUrl?: string;
+    };
+    attachments: IntakeAttachment[];
+}
+interface IntakeReport {
+    id: string;
+    title: string;
+    content?: string;
+    contentPreview?: string;
+    public: boolean;
+    closed: boolean;
+    locked: boolean;
+    status: string;
+    statusColor: string | null;
+    category: {
+        id: string;
+        name: string;
+    } | null;
+    mine: boolean;
+    claimed?: boolean;
+    commentCount: number;
+    lastOwnerReplyAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+    attachments?: IntakeAttachment[];
+    comments?: IntakeComment[];
+}
+interface IntakeNewReport {
+    title: string;
+    content: string;
+    public?: boolean;
+    categoryId?: string;
+    reporterEmail?: string;
+    reporterName?: string;
+    attachmentIds?: string[];
+    meta?: Record<string, string | number | boolean | null>;
+}
+type IntakeChannel = "stable" | "beta" | "alpha";
+interface IntakeChangelog {
+    id: string;
+    title: string;
+    slug: string;
+    version: string | null;
+    channel: IntakeChannel;
+    publishedAt: string;
+    url: string;
+    changes: {
+        id: string;
+        title: string;
+        tag: string;
+    }[];
+    entries: {
+        id: string;
+        emoji: string | null;
+        content: string;
+        media: {
+            url: string;
+            mimeType: string;
+        }[];
+    }[];
+}
+interface IntakeDigestChange {
+    id: string;
+    title: string;
+    tag: string;
+    changelogId: string;
+    version: string;
+    publishedAt: string;
+    url: string;
+}
+interface IntakeDigest {
+    direction: "initial" | "current" | "downgrade" | "upgrade";
+    fromVersion: string;
+    toVersion: string | null;
+    channel: IntakeChannel | null;
+    releaseCount: number;
+    title: string;
+    groups: Record<"features" | "improvements" | "bugFixes" | "other", IntakeDigestChange[]>;
+    releases: IntakeChangelog[];
+}
+interface IntakeStatus {
+    channel: IntakeChannel | null;
+    since: string | null;
+    checkedAt: string;
+    unreadCount: number;
+    unreadChangelogs: number;
+    unreadReplies: number | null;
+    latest: Pick<IntakeChangelog, "id" | "title" | "version" | "channel" | "publishedAt" | "url"> | null;
+}
+interface IntakeClaimLink {
+    claimUrl: string;
+    claimExpiresAt: string;
+}
+interface IntakeChallenge {
+    challengeId: string;
+    nonce: string;
+    difficultyBits: number;
+    algorithm: "sha256-leading-zero-bits";
+    inputFormat: "<nonce>:<solution>";
+    expiresAt: string;
+}
+
 interface GlinkCategory {
     id: string;
     name: string;
@@ -23,6 +144,7 @@ interface GlinkStatus {
     categories: GlinkCategory[];
 }
 interface GlinkAttachment {
+    requiresAuth?: boolean;
     id: string;
     url: string;
     mimeType: string;
@@ -79,6 +201,7 @@ interface GlinkListChangelogsOptions {
     signal?: AbortSignal;
 }
 interface GlinkChangelogsResponse {
+    digest?: IntakeDigest;
     changelogs: GlinkChangelog[];
     unseenCount: number;
     unreadCount: number;
@@ -112,10 +235,12 @@ interface GlinkRequestListItem {
     unreadReason: GlinkRequestUnreadReason;
 }
 interface GlinkRequestsResponse {
+    nextCursor?: string | null;
     requests: GlinkRequestListItem[];
     unreadCount: number;
 }
 interface GlinkCreateRequestInput {
+    reporterEmail?: string;
     title: string;
     content: string;
     categoryId?: string;
@@ -124,6 +249,8 @@ interface GlinkCreateRequestInput {
     emailProof?: string;
 }
 interface GlinkCreatedRequest {
+    claimUrl?: string;
+    claimExpiresAt?: string;
     id: string;
     title: string;
     content: string;
@@ -160,6 +287,7 @@ interface GlinkThreadEvent {
     byOwner: boolean;
 }
 interface GlinkThread {
+    locked?: boolean;
     id: string;
     title: string;
     content: string;
@@ -321,6 +449,62 @@ declare class GlinkApiError extends Error {
     constructor(message: string, status: number, code?: string, details?: unknown);
 }
 
+interface GlinkIntakeOptions {
+    intakeKey: string;
+    baseOrigin?: string;
+    channel?: IntakeChannel;
+    appSlug?: string;
+    currentVersion?: string;
+    lastSeenVersion?: string;
+    reporterTokenStorage?: IntakeTokenStore;
+    fetchImpl?: typeof fetch;
+}
+declare const GLINK_INTAKE_MAX_BYTES: number;
+declare function createGlinkIntakeClient(options: GlinkIntakeOptions): {
+    baseUrl: string;
+    getStatus({ since, channel, app, signal, }?: {
+        channel?: IntakeChannel;
+        app?: string;
+        signal?: AbortSignal;
+    } & {
+        since?: string;
+    }): Promise<IntakeStatus>;
+    getChangelogs({ channel, app, limit, signal, }?: {
+        channel?: IntakeChannel;
+        app?: string;
+        signal?: AbortSignal;
+    } & {
+        limit?: number;
+    }): Promise<{
+        changelogs: IntakeChangelog[];
+    }>;
+    getDigest(fromVersion?: string | undefined, toVersion?: string | undefined, selected?: IntakeChannel, app?: string | undefined, signal?: AbortSignal): Promise<IntakeDigest>;
+    getCategories(signal?: AbortSignal): Promise<{
+        categories: GlinkCategory[];
+    }>;
+    uploadAttachment(file: Blob, signal?: AbortSignal): Promise<IntakeAttachment>;
+    getAttachment(id: string, signal?: AbortSignal): Promise<Blob>;
+    createReport(report: IntakeNewReport, signal?: AbortSignal): Promise<{
+        report: IntakeReport;
+    } & IntakeClaimLink>;
+    getReports({ limit, cursor, signal, }?: {
+        limit?: number;
+        cursor?: string;
+        signal?: AbortSignal;
+    }): Promise<{
+        reports: IntakeReport[];
+        nextCursor: string | null;
+    }>;
+    getReport(id: string, signal?: AbortSignal): Promise<{
+        report: IntakeReport;
+    }>;
+    addComment(id: string, text: string, attachmentIds?: string[], signal?: AbortSignal): Promise<{
+        comment: IntakeComment;
+    }>;
+    createClaimLink(id: string, signal?: AbortSignal): Promise<IntakeClaimLink>;
+};
+type GlinkIntakeClient = ReturnType<typeof createGlinkIntakeClient>;
+
 declare const GLINK_ALLOWED_IMAGE_TYPES: readonly ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"];
 declare const GLINK_ALLOWED_VIDEO_TYPES: readonly ["video/mp4", "video/webm", "video/quicktime"];
 declare const GLINK_ALLOWED_UPLOAD_TYPES: readonly ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "video/mp4", "video/webm", "video/quicktime"];
@@ -373,13 +557,16 @@ interface GlinkEmbedUrlQuery {
 }
 interface GlinkClient {
     readonly baseUrl: string;
-    getStatus(signal?: AbortSignal): Promise<GlinkStatus>;
+    readonly intake?: GlinkIntakeClient;
+    markRepliesRead?(): void;
+    getStatus(signal?: AbortSignal, scope?: GlinkListChangelogsOptions): Promise<GlinkStatus>;
     getChangelogs(options?: GlinkListChangelogsOptions): Promise<GlinkChangelogsResponse>;
     listChangelogs(options?: GlinkListChangelogsOptions): Promise<GlinkChangelogsResponse>;
     markChangelogsSeen(ids?: string[]): Promise<GlinkOkCountResponse>;
     markChangelogsRead(ids?: string[]): Promise<GlinkOkCountResponse>;
     markChangelogsUnread(ids: string[]): Promise<GlinkOkCountResponse>;
     getRequests(options?: {
+        cursor?: string;
         status?: GlinkRequestStatusFilter;
         signal?: AbortSignal;
     }): Promise<GlinkRequestsResponse>;
@@ -424,4 +611,4 @@ interface GlinkClient {
 }
 declare function createGlinkClient(options?: GlinkClientOptions): GlinkClient;
 
-export { type GlinkVerifyStart as $, type GlinkDesktopAuthStartInput as A, type GlinkDesktopOAuthPollResponse as B, type GlinkDesktopOAuthStartResponse as C, type GlinkEmbedKind as D, type GlinkEmbedOptions as E, type GlinkEmbedPrefill as F, GLINK_ALLOWED_IMAGE_TYPES as G, type GlinkEmbedTheme as H, type GlinkEmbedUrlQuery as I, type GlinkEmbedUrlResponse as J, type GlinkListChangelogsOptions as K, type GlinkOAuthPopupResult as L, type GlinkOkCountResponse as M, type GlinkOkResponse as N, type GlinkOwnerActivityKind as O, type GlinkRequestListItem as P, type GlinkRequestStatusFilter as Q, type GlinkRequestUnreadReason as R, type GlinkRequestsResponse as S, type GlinkStatus as T, type GlinkThread as U, type GlinkThreadEvent as V, type GlinkTokenStorage as W, type GlinkUploadFileOptions as X, type GlinkUploadInitResponse as Y, type GlinkUploadedFile as Z, type GlinkVerifyConfirm as _, GLINK_ALLOWED_UPLOAD_TYPES as a, type GlinkVisibilityMode as a0, createGlinkClient as a1, isGlinkImageMime as a2, isGlinkVideoMime as a3, validateGlinkUploadFile as a4, GLINK_ALLOWED_VIDEO_TYPES as b, GLINK_MAX_IMAGE_BYTES as c, GLINK_MAX_VIDEO_BYTES as d, type GlinkAccountProfile as e, GlinkApiError as f, type GlinkAttachment as g, type GlinkCategory as h, type GlinkChangelog as i, type GlinkChangelogChange as j, type GlinkChangelogEntry as k, type GlinkChangelogMedia as l, type GlinkChangelogsResponse as m, type GlinkClaimConfirmResult as n, type GlinkClaimHandoff as o, type GlinkClaimPreview as p, type GlinkClaimableRequest as q, type GlinkClient as r, type GlinkClientOptions as s, type GlinkCloseReopenResponse as t, type GlinkComment as u, type GlinkCommentAuthor as v, type GlinkCreateRequestInput as w, type GlinkCreatedRequest as x, type GlinkDesktopAuthConfirmInput as y, type GlinkDesktopAuthSession as z };
+export { type GlinkUploadInitResponse as $, type GlinkDesktopAuthSession as A, type GlinkDesktopAuthStartInput as B, type GlinkDesktopOAuthPollResponse as C, type GlinkDesktopOAuthStartResponse as D, type GlinkEmbedKind as E, type GlinkEmbedOptions as F, GLINK_ALLOWED_IMAGE_TYPES as G, type GlinkEmbedPrefill as H, type GlinkEmbedTheme as I, type GlinkEmbedUrlQuery as J, type GlinkEmbedUrlResponse as K, type GlinkIntakeClient as L, type GlinkIntakeOptions as M, type GlinkListChangelogsOptions as N, type GlinkOAuthPopupResult as O, type GlinkOkCountResponse as P, type GlinkOkResponse as Q, type GlinkOwnerActivityKind as R, type GlinkRequestListItem as S, type GlinkRequestStatusFilter as T, type GlinkRequestUnreadReason as U, type GlinkRequestsResponse as V, type GlinkStatus as W, type GlinkThread as X, type GlinkThreadEvent as Y, type GlinkTokenStorage as Z, type GlinkUploadFileOptions as _, GLINK_ALLOWED_UPLOAD_TYPES as a, type GlinkUploadedFile as a0, type GlinkVerifyConfirm as a1, type GlinkVerifyStart as a2, type GlinkVisibilityMode as a3, type IntakeAttachment as a4, type IntakeChallenge as a5, type IntakeChangelog as a6, type IntakeChannel as a7, type IntakeClaimLink as a8, type IntakeComment as a9, type IntakeDigest as aa, type IntakeDigestChange as ab, type IntakeNewReport as ac, type IntakeReport as ad, type IntakeStatus as ae, type IntakeTokenStore as af, createGlinkClient as ag, createGlinkIntakeClient as ah, isGlinkImageMime as ai, isGlinkVideoMime as aj, validateGlinkUploadFile as ak, GLINK_ALLOWED_VIDEO_TYPES as b, GLINK_INTAKE_MAX_BYTES as c, GLINK_MAX_IMAGE_BYTES as d, GLINK_MAX_VIDEO_BYTES as e, type GlinkAccountProfile as f, GlinkApiError as g, type GlinkAttachment as h, type GlinkCategory as i, type GlinkChangelog as j, type GlinkChangelogChange as k, type GlinkChangelogEntry as l, type GlinkChangelogMedia as m, type GlinkChangelogsResponse as n, type GlinkClaimConfirmResult as o, type GlinkClaimHandoff as p, type GlinkClaimPreview as q, type GlinkClaimableRequest as r, type GlinkClient as s, type GlinkClientOptions as t, type GlinkCloseReopenResponse as u, type GlinkComment as v, type GlinkCommentAuthor as w, type GlinkCreateRequestInput as x, type GlinkCreatedRequest as y, type GlinkDesktopAuthConfirmInput as z };

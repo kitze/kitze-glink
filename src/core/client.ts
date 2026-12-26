@@ -165,7 +165,9 @@ export interface GlinkEmbedUrlQuery {
 
 export interface GlinkClient {
   readonly baseUrl: string;
-  getStatus(signal?: AbortSignal): Promise<GlinkStatus>;
+  readonly intake?: import("./intake.js").GlinkIntakeClient;
+  markRepliesRead?(): void;
+  getStatus(signal?: AbortSignal, scope?: GlinkListChangelogsOptions): Promise<GlinkStatus>;
   getChangelogs(
     options?: GlinkListChangelogsOptions,
   ): Promise<GlinkChangelogsResponse>;
@@ -176,6 +178,7 @@ export interface GlinkClient {
   markChangelogsRead(ids?: string[]): Promise<GlinkOkCountResponse>;
   markChangelogsUnread(ids: string[]): Promise<GlinkOkCountResponse>;
   getRequests(options?: {
+    cursor?: string;
     status?: GlinkRequestStatusFilter;
     signal?: AbortSignal;
   }): Promise<GlinkRequestsResponse>;
@@ -350,9 +353,7 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
     if (opts?.limit !== undefined) {
       params.set("limit", String(opts.limit));
     }
-    if (opts?.channel !== undefined && opts.channel.trim() !== "") {
-      params.set("channel", validateGlinkScopeToken(opts.channel, "channel"));
-    }
+    params.set("channel", validateGlinkScopeToken(opts?.channel?.trim() || "stable", "channel"));
     if (opts?.app !== undefined && opts.app.trim() !== "") {
       params.set("app", validateGlinkScopeToken(opts.app, "app"));
     }
@@ -370,8 +371,14 @@ export function createGlinkClient(options: GlinkClientOptions = {}): GlinkClient
   const client: GlinkClient = {
     baseUrl,
 
-    getStatus(signal) {
-      return requestJson<GlinkStatus>("/status", { signal });
+    getStatus(signal, scope) {
+      const params = new URLSearchParams({
+        channel: validateGlinkScopeToken(scope?.channel?.trim() || "stable", "channel"),
+      });
+      if (scope?.app) params.set("app", validateGlinkScopeToken(scope.app, "app"));
+      const mode = scope?.mode ?? scope?.visibilityMode;
+      if (mode) params.set("mode", validateGlinkVisibilityMode(mode));
+      return requestJson<GlinkStatus>(`/status?${params}`, { signal });
     },
 
     getChangelogs(opts) {

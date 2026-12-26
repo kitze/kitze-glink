@@ -42,7 +42,7 @@ function makeStatus(overrides: Partial<GlinkStatus> = {}): GlinkStatus {
 
 const sampleChangelog: GlinkChangelog = {
   id: "chg_desk_1",
-  title: "v3.0 — Desktop Release",
+  title: "v3.0 - Desktop Release",
   slug: "v3-0",
   version: "3.0.0",
   publishedAt: "2026-12-08T06:00:00Z",
@@ -99,7 +99,7 @@ describe("Desktop mode React UI (<GlinkReportDialog />, <GlinkNotificationBell /
         return jsonResponse({ error: "Authentication required" }, 401);
       }
 
-      if (url.endsWith("/status")) {
+      if (url.endsWith("/status?channel=stable")) {
         return jsonResponse(
           makeStatus({ reportingEmail: "trial@example.com" }),
         );
@@ -156,7 +156,7 @@ describe("Desktop mode React UI (<GlinkReportDialog />, <GlinkNotificationBell /
     // Inline Desktop Email Verification appears automatically after 401
     await screen.findByTestId("glink-desktop-auth");
 
-    // Fill out report fields — Submit MUST stay disabled until desktop OTP finishes
+    // Fill out report fields - Submit MUST stay disabled until desktop OTP finishes
     fireEvent.change(screen.getByPlaceholderText("Summary"), {
       target: { value: "Window flickers on second monitor" },
     });
@@ -270,10 +270,10 @@ describe("Desktop mode React UI (<GlinkReportDialog />, <GlinkNotificationBell /
       if (!isAuthed) {
         return jsonResponse({ error: "Unauthorized" }, 401);
       }
-      if (url.endsWith("/status")) {
+      if (url.endsWith("/status?channel=stable")) {
         return jsonResponse(makeStatus({ reportingEmail: "bell@example.com" }));
       }
-      if (url.endsWith("/changelogs")) {
+      if (url.endsWith("/changelogs?channel=stable")) {
         return jsonResponse({
           changelogs: [sampleChangelog],
           unseenCount: 1,
@@ -300,7 +300,7 @@ describe("Desktop mode React UI (<GlinkReportDialog />, <GlinkNotificationBell /
     );
 
     // Open bell -> shows Desktop Email Verification panel
-    fireEvent.click(screen.getByRole("button", { name: /Notifications/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Updates and feedback/i }));
     await screen.findByTestId("glink-desktop-auth");
 
     // Complete 2-step desktop OTP
@@ -314,7 +314,7 @@ describe("Desktop mode React UI (<GlinkReportDialog />, <GlinkNotificationBell /
 
     // Immediately refreshes status & changelogs!
     const changelogLink = await screen.findByRole("link", {
-      name: /v3\.0 — Desktop Release/i,
+      name: /v3\.0 - Desktop Release/i,
     });
 
     // Clicking changelog external link invokes openExternalUrl
@@ -339,7 +339,7 @@ describe("Desktop mode React UI (<GlinkReportDialog />, <GlinkNotificationBell /
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url.endsWith("/status")) {
+      if (url.endsWith("/status?channel=stable")) {
         return jsonResponse(makeStatus());
       }
       if (url.endsWith("/account/claim-handoff")) {
@@ -386,4 +386,27 @@ describe("Desktop mode React UI (<GlinkReportDialog />, <GlinkNotificationBell /
       "https://glink.so/claim?token=htok_desk_1",
     );
   });
+});
+
+it("prefills the desktop email and focuses the OTP without fetching private requests prematurely", async () => {
+  const requests = vi.fn();
+  const client = createDesktopGlinkClient({
+    baseUrl: "https://example.org/api/glink",
+    openExternalUrl: vi.fn(),
+    getAuthHeaders: () => ({}),
+    fetchImpl: async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/requests")) requests();
+      if (path.endsWith("/desktop/auth/start")) return jsonResponse({challengeId:"otp"});
+      return jsonResponse(makeStatus({emailVerified:false,canReport:false}));
+    },
+  });
+  render(<GlinkProvider client={client} pollIntervalMs={0}>
+    <GlinkNotificationBell defaultOpen defaultTab="requests" requestsHelpText="Verify to see private replies." />
+  </GlinkProvider>);
+  expect(await screen.findByLabelText("Email")).toHaveValue("desktop-user@example.com");
+  expect(screen.getByText("Verify to see private replies.")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Send code"));
+  expect(await screen.findByLabelText("Verification code")).toHaveFocus();
+  expect(requests).not.toHaveBeenCalled();
 });

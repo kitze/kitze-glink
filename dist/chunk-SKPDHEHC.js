@@ -3,7 +3,7 @@ import {
   isAllowedRemoteUrl,
   validateGlinkScopeToken,
   validateGlinkVisibilityMode
-} from "./chunk-2B3TMRXB.js";
+} from "./chunk-ONJIFVND.js";
 
 // src/core/widget.ts
 var DEFAULT_WIDGET_BASE_URL = "https://glink.so";
@@ -194,4 +194,4 @@ export {
   buildWidgetScriptTag,
   mountGlinkWidget
 };
-//# sourceMappingURL=chunk-5NW2D7UG.js.map
+//# sourceMappingURL=chunk-SKPDHEHC.js.map

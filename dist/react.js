@@ -5,6 +5,8 @@ import {
   GlinkAttachmentPicker,
   GlinkBugReporter,
   GlinkClaimModal,
+  GlinkDesktopAuthPanel,
+  GlinkDigestView,
   GlinkEmbed,
   GlinkNotificationBell,
   GlinkProvider,
@@ -21,15 +23,17 @@ import {
   useGlinkStatus,
   useGlinkThread,
   useGlinkUpload
-} from "./chunk-TR3XUKVN.js";
-import "./chunk-6PRUEG3V.js";
-import "./chunk-2B3TMRXB.js";
+} from "./chunk-CZKXE257.js";
+import "./chunk-JUEQDGFQ.js";
+import "./chunk-ONJIFVND.js";
 export {
   BellIcon,
   BugIcon,
   GlinkAttachmentPicker,
   GlinkBugReporter,
   GlinkClaimModal,
+  GlinkDesktopAuthPanel,
+  GlinkDigestView,
   GlinkEmbed,
   GlinkNotificationBell,
   GlinkProvider,

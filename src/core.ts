@@ -93,3 +93,12 @@ export {
   type GlinkDesktopOAuthPollResponse,
   type GlinkTokenStorage,
 } from "./core/types.js";
+
+export * from "./core/intake-types.js";
+export {
+  createGlinkIntakeClient,
+  GLINK_INTAKE_MAX_BYTES,
+  type GlinkIntakeOptions,
+  type GlinkIntakeClient,
+} from "./core/intake.js";
+export { solveGlinkPow } from "./core/pow.js";

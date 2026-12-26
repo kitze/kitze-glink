@@ -1,10 +1,16 @@
-import { s as GlinkClientOptions, r as GlinkClient, a0 as GlinkVisibilityMode, e as GlinkAccountProfile, L as GlinkOAuthPopupResult, $ as GlinkVerifyStart, _ as GlinkVerifyConfirm, y as GlinkDesktopAuthConfirmInput, z as GlinkDesktopAuthSession, o as GlinkClaimHandoff, p as GlinkClaimPreview, n as GlinkClaimConfirmResult, T as GlinkStatus, i as GlinkChangelog, f as GlinkApiError, K as GlinkListChangelogsOptions, P as GlinkRequestListItem, Q as GlinkRequestStatusFilter, w as GlinkCreateRequestInput, x as GlinkCreatedRequest, U as GlinkThread, u as GlinkComment, Z as GlinkUploadedFile, D as GlinkEmbedKind, H as GlinkEmbedTheme, F as GlinkEmbedPrefill } from './client-Bjn3vR67.js';
-import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-CeAvoYa-.js';
+import { t as GlinkClientOptions, M as GlinkIntakeOptions, s as GlinkClient, a3 as GlinkVisibilityMode, f as GlinkAccountProfile, O as GlinkOAuthPopupResult, a2 as GlinkVerifyStart, a1 as GlinkVerifyConfirm, z as GlinkDesktopAuthConfirmInput, A as GlinkDesktopAuthSession, p as GlinkClaimHandoff, q as GlinkClaimPreview, o as GlinkClaimConfirmResult, W as GlinkStatus, aa as IntakeDigest, j as GlinkChangelog, g as GlinkApiError, N as GlinkListChangelogsOptions, S as GlinkRequestListItem, T as GlinkRequestStatusFilter, x as GlinkCreateRequestInput, y as GlinkCreatedRequest, X as GlinkThread, v as GlinkComment, a0 as GlinkUploadedFile, E as GlinkEmbedKind, I as GlinkEmbedTheme, H as GlinkEmbedPrefill } from './client-CQMMYuZM.js';
+import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-C_ASJwTC.js';
 import * as react from 'react';
 import { ReactNode, ButtonHTMLAttributes, Ref, ReactElement, SVGProps, CSSProperties } from 'react';
 
 type GlinkThemeMode = "light" | "dark" | "auto";
 interface GlinkProviderProps extends GlinkClientOptions {
+    intakeKey?: string;
+    baseOrigin?: string;
+    appSlug?: string;
+    currentVersion?: string;
+    lastSeenVersion?: string;
+    reporterTokenStorage?: GlinkIntakeOptions["reporterTokenStorage"];
     /** Optional external store instance (takes precedence over client/baseUrl/fetchImpl). */
     store?: GlinkStore;
     /** Optional pre-configured client instance (e.g. from `createDesktopGlinkClient`). */
@@ -29,7 +35,7 @@ interface GlinkProviderProps extends GlinkClientOptions {
     visibilityMode?: GlinkVisibilityMode;
     children: ReactNode;
 }
-declare function GlinkProvider({ store: externalStore, client, desktopMode, openExternalUrl, baseUrl, fetchImpl, credentials, headers, getHeaders, pollIntervalMs, refreshOnFocus, autoFetch, theme, channel, app, visibilityMode, children, }: GlinkProviderProps): react.JSX.Element;
+declare function GlinkProvider({ intakeKey, baseOrigin, appSlug, currentVersion, lastSeenVersion, reporterTokenStorage, store: externalStore, client, desktopMode, openExternalUrl, baseUrl, fetchImpl, credentials, headers, getHeaders, pollIntervalMs, refreshOnFocus, autoFetch, theme, channel, app, visibilityMode, children, }: GlinkProviderProps): react.JSX.Element;
 declare function useGlink(): {
     store: GlinkStore;
     client: GlinkClient;
@@ -54,6 +60,7 @@ declare function useGlinkBell(): {
     refresh: () => Promise<GlinkStatus>;
 };
 declare function useGlinkChangelogs(): {
+    digest: IntakeDigest | undefined;
     changelogs: GlinkChangelog[];
     loaded: boolean;
     channel: string | null;
@@ -72,6 +79,7 @@ declare function useGlinkChangelogs(): {
 };
 declare function useGlinkRequests(): {
     requests: GlinkRequestListItem[];
+    nextCursor: string | null | undefined;
     loaded: boolean;
     unreadCount: number;
     loading: boolean;
@@ -184,6 +192,7 @@ type GlinkUpdatesTriggerProps = ButtonHTMLAttributes<HTMLButtonElement> & {
     ref: Ref<HTMLButtonElement>;
 };
 interface GlinkNotificationBellProps {
+    requestsHelpText?: ReactNode;
     defaultOpen?: boolean;
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
@@ -234,9 +243,10 @@ interface GlinkAttachmentPickerProps {
     onRemove: (localId: string) => void;
     disabled?: boolean;
     compact?: boolean;
+    intake?: boolean;
     className?: string;
 }
-declare function GlinkAttachmentPicker({ uploads, onAddFiles, onRemove, disabled, compact, className, }: GlinkAttachmentPickerProps): react.JSX.Element;
+declare function GlinkAttachmentPicker({ uploads, onAddFiles, onRemove, disabled, compact, intake, className, }: GlinkAttachmentPickerProps): react.JSX.Element;
 
 interface GlinkClaimModalProps {
     open: boolean;
@@ -376,4 +386,14 @@ interface CreateGlinkSpotlightCommandsOptions {
  */
 declare function createGlinkSpotlightCommands(options: CreateGlinkSpotlightCommandsOptions): GlinkSpotlightCommandItem[];
 
-export { BellIcon, BugIcon, type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkBugReporter, type GlinkBugReporterKind, type GlinkBugReporterProps, type GlinkBugReporterTriggerProps, type GlinkBugReporterTriggerState, GlinkClaimModal, type GlinkClaimModalProps, type GlinkDiagnosticsProvider, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, GlinkUpdates, type GlinkUpdatesBadgeMode, type GlinkUpdatesPlacement, type GlinkUpdatesPresentation, type GlinkUpdatesProps, type GlinkUpdatesTriggerProps, type GlinkUpdatesTriggerState, type GlinkUploadItem, MegaphoneIcon, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };
+declare function GlinkDigestView({ digest }: {
+    digest: IntakeDigest;
+}): react.JSX.Element;
+
+interface GlinkDesktopAuthPanelProps {
+    initialEmail?: string;
+    onAuthenticated?: () => void;
+}
+declare function GlinkDesktopAuthPanel({ initialEmail, onAuthenticated, }: GlinkDesktopAuthPanelProps): react.JSX.Element;
+
+export { BellIcon, BugIcon, type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkBugReporter, type GlinkBugReporterKind, type GlinkBugReporterProps, type GlinkBugReporterTriggerProps, type GlinkBugReporterTriggerState, GlinkClaimModal, type GlinkClaimModalProps, GlinkDesktopAuthPanel, type GlinkDesktopAuthPanelProps, type GlinkDiagnosticsProvider, GlinkDigestView, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, GlinkUpdates, type GlinkUpdatesBadgeMode, type GlinkUpdatesPlacement, type GlinkUpdatesPresentation, type GlinkUpdatesProps, type GlinkUpdatesTriggerProps, type GlinkUpdatesTriggerState, type GlinkUploadItem, MegaphoneIcon, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };

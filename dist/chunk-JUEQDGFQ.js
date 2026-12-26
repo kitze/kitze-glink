@@ -1,10 +1,11 @@
 import {
   GlinkApiError,
   createGlinkClient,
+  isAllowedRemoteUrl,
   isDesktopClient,
   validateGlinkScopeToken,
   validateGlinkVisibilityMode
-} from "./chunk-2B3TMRXB.js";
+} from "./chunk-ONJIFVND.js";
 
 // src/core/store.ts
 function toApiError(err) {
@@ -161,18 +162,27 @@ var GlinkStore = class {
     });
   }
   invalidateChangelogsScope(patch) {
+    const refreshStatus = Boolean(this.snapshot.status || this.snapshot.loading.status);
     this.changelogsSeq++;
+    this.confirmedUnreadChangelogsCount = 0;
+    this.confirmedUnseenChangelogsCount = 0;
     this.pendingChangelogOps = [];
     this.confirmedChangelogItems.clear();
     this.lastCommittedChangelogOpId.clear();
     this.setSnapshot((prev) => ({
       ...prev,
       ...patch,
+      status: null,
+      unreadChangelogsCount: 0,
+      unseenChangelogsCount: 0,
+      digest: void 0,
       changelogs: [],
       changelogsLoaded: false,
       loading: { ...prev.loading, changelogs: false },
       errors: { ...prev.errors, changelogs: null }
     }));
+    if (refreshStatus) void this.fetchStatus().catch(() => {
+    });
   }
   /** Updates the active release channel scope and invalidates loaded changelogs if changed. */
   setChannel(channel) {
@@ -764,7 +774,11 @@ var GlinkStore = class {
       errors: { ...prev.errors, status: null }
     }));
     try {
-      const status = await this.client.getStatus(signal);
+      const status = await this.client.getStatus(signal, {
+        channel: this.snapshot.channel ?? void 0,
+        app: this.snapshot.app ?? void 0,
+        mode: this.snapshot.visibilityMode ?? void 0
+      });
       if (this.destroyed || seq !== this.statusSeq) {
         return status;
       }
@@ -812,6 +826,10 @@ var GlinkStore = class {
         return {
           ...prev,
           status: effectiveStatus,
+          // A new Intake count invalidates the corresponding cached pane.
+          // Keep the installed version digest until the running build changes.
+          changelogsLoaded: prev.changelogsLoaded && (!this.client.intake || Boolean(prev.digest) || prev.unreadChangelogsCount === effectiveStatus.unreadChangelogs),
+          requestsLoaded: prev.requestsLoaded && (!this.client.intake || prev.unreadRequestsCount === effectiveStatus.unreadRequests),
           emailProof: keepProof ? prev.emailProof : null,
           emailProofExpiresAt: keepProof ? prev.emailProofExpiresAt : null,
           needsDesktopAuth: false,
@@ -901,6 +919,7 @@ var GlinkStore = class {
           ...prev,
           status: nextStatus,
           changelogs: applied.changelogs,
+          digest: res.digest,
           changelogsLoaded: true,
           unseenChangelogsCount: applied.unseenCount,
           unreadChangelogsCount: applied.unreadCount,
@@ -1074,7 +1093,8 @@ var GlinkStore = class {
       this.setSnapshot((prev) => {
         const baseSnapshot = {
           ...prev,
-          requests: res.requests,
+          requests: options?.cursor ? [...prev.requests, ...res.requests.filter((item) => !prev.requests.some((old) => old.id === item.id))] : res.requests,
+          nextRequestsCursor: res.nextCursor,
           requestsLoaded: true,
           unreadRequestsCount: res.unreadCount,
           loading: { ...prev.loading, requests: false },
@@ -1969,8 +1989,281 @@ function createGlinkStore(options) {
   return new GlinkStore(options);
 }
 
+// src/core/pow.ts
+async function solveGlinkPow(challenge, signal) {
+  const { nonce, difficultyBits, algorithm, inputFormat, expiresAt } = challenge;
+  if (!nonce || !Number.isInteger(difficultyBits) || difficultyBits < 0 || difficultyBits > 18 || algorithm && algorithm !== "sha256-leading-zero-bits" || inputFormat && inputFormat !== "<nonce>:<solution>") {
+    throw new Error("Unsupported Intake challenge.");
+  }
+  const deadline = expiresAt ? Date.parse(expiresAt) : Date.now() + 3e5;
+  const encoder = new TextEncoder();
+  const batch = 256;
+  const whole = Math.floor(difficultyBits / 8);
+  const remaining = difficultyBits % 8;
+  for (let start = 0; Date.now() < deadline; start += batch) {
+    signal?.throwIfAborted();
+    const hashes = await Promise.all(
+      Array.from(
+        { length: batch },
+        (_, i) => crypto.subtle.digest(
+          "SHA-256",
+          encoder.encode(`${nonce}:${start + i}`)
+        )
+      )
+    );
+    signal?.throwIfAborted();
+    const index = hashes.findIndex((hash) => {
+      const bytes = new Uint8Array(hash);
+      for (let i = 0; i < whole; i++) if (bytes[i] !== 0) return false;
+      return !remaining || bytes[whole] >> 8 - remaining === 0;
+    });
+    if (index >= 0) return String(start + index);
+  }
+  throw new Error("Intake challenge expired. Try again.");
+}
+
+// src/core/intake.ts
+function intakeChannel(value = "stable") {
+  if (value === "stable" || value === "beta" || value === "alpha") return value;
+  throw new Error("Invalid Intake channel.");
+}
+var GLINK_INTAKE_MAX_BYTES = 5 * 1024 * 1024;
+function validateIntakeFile(file) {
+  if (!file.size || file.size > GLINK_INTAKE_MAX_BYTES) {
+    throw new Error("Choose a nonempty file up to 5 MiB.");
+  }
+  if (file.type && file.type !== "application/octet-stream" && !/^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm))$/i.test(file.type)) {
+    throw new Error("Choose PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM.");
+  }
+}
+function reporterToken(storage) {
+  let pending;
+  async function load() {
+    const value = storage.get();
+    const saved = typeof value === "string" || value === null ? value : await value;
+    if (saved !== null) {
+      if (!/^[!-~]{32,256}$/.test(saved)) throw new Error();
+      return saved;
+    }
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const token = Array.from(
+      bytes,
+      (b) => b.toString(16).padStart(2, "0")
+    ).join("");
+    await storage.set(token);
+    return token;
+  }
+  async function initialize() {
+    return globalThis.navigator?.locks ? navigator.locks.request("glink-reporter", load) : load();
+  }
+  return () => pending ??= initialize().catch(() => {
+    pending = void 0;
+    throw new Error(
+      "Reporter storage unavailable. Check storage access and retry."
+    );
+  });
+}
+function query(values) {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(values)) {
+    if (v !== void 0 && v !== "") params.set(k, String(v));
+  }
+  return params.size ? "?" + params.toString() : "";
+}
+function pathId(id) {
+  if (!id || id === "." || id === "..") throw new Error("Invalid Intake ID.");
+  return encodeURIComponent(id);
+}
+function createGlinkIntakeClient(options) {
+  const {
+    intakeKey,
+    channel = "stable",
+    appSlug,
+    currentVersion,
+    lastSeenVersion
+  } = options;
+  if (!/^gl_intake_[a-f0-9]{64}$/i.test(intakeKey))
+    throw new Error("Invalid Intake key.");
+  intakeChannel(channel);
+  const url = new URL(options.baseOrigin ?? "https://glink.so");
+  if (!isAllowedRemoteUrl(url.href) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Expected an HTTPS Intake origin.");
+  }
+  const baseUrl = url.origin + "/api/intake/v1";
+  const slot = "glink:reporter:" + url.origin;
+  const token = reporterToken(
+    options.reporterTokenStorage ?? {
+      get: () => localStorage.getItem(slot),
+      set: (value) => localStorage.setItem(slot, value)
+    }
+  );
+  async function send(path, {
+    method = "GET",
+    body,
+    signal,
+    publicRead = false,
+    headers = {}
+  } = {}) {
+    headers["X-Glink-Intake-Key"] = intakeKey;
+    if (!publicRead) headers["X-Glink-Reporter-Token"] = await token();
+    if (body !== void 0)
+      headers["Content-Type"] = typeof body === "string" ? "application/json" : "application/octet-stream";
+    const res = await (options.fetchImpl ?? fetch)(baseUrl + path, {
+      method,
+      signal,
+      headers,
+      body,
+      credentials: "omit",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      cache: "no-store"
+    });
+    if (!res.ok) {
+      const problem = await res.json().catch(() => null);
+      const safe = (value) => typeof value === "string" && ![intakeKey, headers["X-Glink-Reporter-Token"]].some(
+        (sent) => sent && value.includes(sent)
+      ) ? value : void 0;
+      throw new GlinkApiError(
+        safe(problem?.error) ?? "Intake request failed.",
+        res.status,
+        safe(problem?.code),
+        {
+          retryAfter: Number(res.headers.get("Retry-After")) || null
+        }
+      );
+    }
+    return res;
+  }
+  async function json(path, init) {
+    return (await send(path, init)).json();
+  }
+  async function proof(signal) {
+    const challenge = await json("/challenge", {
+      method: "POST",
+      publicRead: true,
+      signal
+    });
+    return {
+      challengeId: challenge.challengeId,
+      solution: await solveGlinkPow(challenge, signal)
+    };
+  }
+  function scope(selected = channel, app = appSlug) {
+    return {
+      channel: intakeChannel(selected),
+      app: app ? validateGlinkScopeToken(app, "app") : void 0
+    };
+  }
+  return {
+    baseUrl,
+    getStatus({
+      since,
+      channel: channel2,
+      app,
+      signal
+    } = {}) {
+      return json(
+        "/status" + query({ ...scope(channel2, app), since }),
+        { signal }
+      );
+    },
+    getChangelogs({
+      channel: channel2,
+      app,
+      limit,
+      signal
+    } = {}) {
+      return json(
+        "/changelogs" + query({ ...scope(channel2, app), limit }),
+        { signal, publicRead: true }
+      );
+    },
+    getDigest(fromVersion = lastSeenVersion, toVersion = currentVersion, selected = channel, app = appSlug, signal) {
+      return json(
+        "/changelogs/digest" + query({ fromVersion, toVersion, ...scope(selected, app) }),
+        { signal, publicRead: true }
+      );
+    },
+    getCategories(signal) {
+      return json("/categories", {
+        signal,
+        publicRead: true
+      });
+    },
+    async uploadAttachment(file, signal) {
+      validateIntakeFile(file);
+      const { challengeId, solution } = await proof(signal);
+      const { attachment } = await json(
+        "/attachments",
+        {
+          method: "POST",
+          signal,
+          body: file,
+          headers: {
+            "X-Glink-Pow-Challenge": challengeId,
+            "X-Glink-Pow-Nonce": solution
+          }
+        }
+      );
+      return attachment;
+    },
+    async getAttachment(id, signal) {
+      return (await send("/attachments/" + pathId(id), { signal })).blob();
+    },
+    async createReport(report, signal) {
+      if (report.title.length > 200 || report.content.length > 1e4 || (report.attachmentIds?.length ?? 0) > 5) {
+        throw new Error("Report exceeds Intake limits.");
+      }
+      const body = JSON.stringify({ ...report, ...await proof(signal) });
+      return json("/reports", {
+        method: "POST",
+        body,
+        signal
+      });
+    },
+    getReports({
+      limit,
+      cursor,
+      signal
+    } = {}) {
+      return json(
+        "/reports" + query({ limit, cursor }),
+        { signal }
+      );
+    },
+    getReport(id, signal) {
+      return json("/reports/" + pathId(id), {
+        signal
+      });
+    },
+    async addComment(id, text, attachmentIds = [], signal) {
+      if (text.length > 4e3 || attachmentIds.length > 5)
+        throw new Error("Reply exceeds Intake limits.");
+      return json(
+        `/reports/${pathId(id)}/comments`,
+        {
+          method: "POST",
+          body: JSON.stringify({ text, attachmentIds }),
+          signal
+        }
+      );
+    },
+    createClaimLink(id, signal) {
+      return json(`/reports/${pathId(id)}/claim-link`, {
+        method: "POST",
+        signal
+      });
+    }
+  };
+}
+
 export {
   GlinkStore,
-  createGlinkStore
+  createGlinkStore,
+  solveGlinkPow,
+  intakeChannel,
+  GLINK_INTAKE_MAX_BYTES,
+  validateIntakeFile,
+  createGlinkIntakeClient
 };
-//# sourceMappingURL=chunk-6PRUEG3V.js.map
+//# sourceMappingURL=chunk-JUEQDGFQ.js.map

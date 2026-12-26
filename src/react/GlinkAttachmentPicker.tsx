@@ -16,6 +16,7 @@ export interface GlinkAttachmentPickerProps {
   onRemove: (localId: string) => void;
   disabled?: boolean;
   compact?: boolean;
+  intake?: boolean;
   className?: string;
 }
 
@@ -25,6 +26,7 @@ export function GlinkAttachmentPicker({
   onRemove,
   disabled = false,
   compact = false,
+  intake = false,
   className,
 }: GlinkAttachmentPickerProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -66,7 +68,9 @@ export function GlinkAttachmentPicker({
         ref={inputRef}
         type="file"
         multiple
-        accept={ACCEPT_ATTR}
+        accept={
+          intake ? ACCEPT_ATTR.replace(",video/quicktime", "") : ACCEPT_ATTR
+        }
         onChange={handleInputChange}
         disabled={disabled}
         className="glink-sr-only"
@@ -106,7 +110,9 @@ export function GlinkAttachmentPicker({
         >
           <PaperclipIcon size={14} />
           <span>Drop or paste image / video</span>
-          <span className="glink-dropzone-meta">10 MB img · 100 MB vid</span>
+          <span className="glink-dropzone-meta">
+            {intake ? "5 files · 5 MiB each" : "10 MB img · 100 MB vid"}
+          </span>
         </div>
       )}
 
@@ -115,7 +121,7 @@ export function GlinkAttachmentPicker({
           {uploads.map((item) => {
             const isImage = isGlinkImageMime(item.fileType);
             const isVideo = isGlinkVideoMime(item.fileType);
-            const src = item.publicUrl ?? item.previewUrl;
+            const src = item.publicUrl || item.previewUrl;
 
             return (
               <div
@@ -139,10 +145,13 @@ export function GlinkAttachmentPicker({
                   <span className="glink-upload-name" title={item.fileName}>
                     {item.fileName}
                   </span>
-                  {(item.status === "uploading" || item.status === "queued") && (
+                  {(item.status === "uploading" ||
+                    item.status === "queued") && (
                     <div
                       className="glink-progress-track"
-                      aria-label={item.status === "queued" ? "Queued" : "Uploading"}
+                      aria-label={
+                        item.status === "queued" ? "Queued" : "Uploading"
+                      }
                     >
                       <div
                         className="glink-progress-fill"

@@ -37,7 +37,7 @@ function makeStatus(overrides: Partial<GlinkStatus> = {}): GlinkStatus {
   };
 }
 
-describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
+describe("@kitze/glink/desktop - createDesktopGlinkClient", () => {
   it("sends credentials: omit, X-Requested-With: glink, ReleaseFlow license headers, and glk_desk_ Bearer fallback without leaking to presigned PUT", async () => {
     const calls: Array<{
       url: string;
@@ -55,7 +55,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
         headers: (init?.headers ?? {}) as Record<string, string>,
       });
 
-      if (url.endsWith("/status")) {
+      if (url.endsWith("/status?channel=stable")) {
         return jsonResponse(makeStatus());
       }
       if (url.endsWith("/uploads")) {
@@ -90,7 +90,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
 
     await rfClient.getStatus();
     expect(calls[0]).toMatchObject({
-      url: "https://releaseflow.net/api/glink/kitze/mindy/status",
+      url: "https://releaseflow.net/api/glink/kitze/mindy/status?channel=stable",
       method: "GET",
       credentials: "omit",
       headers: {
@@ -171,7 +171,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
           ownerId: "desk:0123456789abcdef0123456789abcdef",
         });
       }
-      if (url.endsWith("/status") && method === "GET") {
+      if (url.endsWith("/status?channel=stable") && method === "GET") {
         return jsonResponse(makeStatus({ reportingEmail: "free@example.com" }));
       }
       if (url.endsWith("/desktop/auth") && method === "DELETE") {
@@ -434,7 +434,7 @@ describe("@kitze/glink/desktop — createDesktopGlinkClient", () => {
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url.endsWith("/status")) {
+      if (url.endsWith("/status?channel=stable")) {
         statusCalls++;
         return jsonResponse(
           makeStatus({

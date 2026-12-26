@@ -2,18 +2,20 @@
 import {
   buildWidgetScriptTag,
   mountGlinkWidget
-} from "./chunk-5NW2D7UG.js";
+} from "./chunk-SKPDHEHC.js";
 import {
   createDesktopGlinkClient,
   createLocalStorageTokenStorage,
   createMemoryTokenStorage
-} from "./chunk-SJQTVADD.js";
+} from "./chunk-RGDIFM7O.js";
 import {
   BellIcon,
   BugIcon,
   GlinkAttachmentPicker,
   GlinkBugReporter,
   GlinkClaimModal,
+  GlinkDesktopAuthPanel,
+  GlinkDigestView,
   GlinkEmbed,
   GlinkNotificationBell,
   GlinkProvider,
@@ -30,11 +32,14 @@ import {
   useGlinkStatus,
   useGlinkThread,
   useGlinkUpload
-} from "./chunk-TR3XUKVN.js";
+} from "./chunk-CZKXE257.js";
 import {
+  GLINK_INTAKE_MAX_BYTES,
   GlinkStore,
-  createGlinkStore
-} from "./chunk-6PRUEG3V.js";
+  createGlinkIntakeClient,
+  createGlinkStore,
+  solveGlinkPow
+} from "./chunk-JUEQDGFQ.js";
 import {
   GLINK_ALLOWED_IMAGE_TYPES,
   GLINK_ALLOWED_UPLOAD_TYPES,
@@ -56,19 +61,22 @@ import {
   validateGlinkScopeToken,
   validateGlinkUploadFile,
   validateGlinkVisibilityMode
-} from "./chunk-2B3TMRXB.js";
+} from "./chunk-ONJIFVND.js";
 export {
   BellIcon,
   BugIcon,
   GLINK_ALLOWED_IMAGE_TYPES,
   GLINK_ALLOWED_UPLOAD_TYPES,
   GLINK_ALLOWED_VIDEO_TYPES,
+  GLINK_INTAKE_MAX_BYTES,
   GLINK_MAX_IMAGE_BYTES,
   GLINK_MAX_VIDEO_BYTES,
   GlinkApiError,
   GlinkAttachmentPicker,
   GlinkBugReporter,
   GlinkClaimModal,
+  GlinkDesktopAuthPanel,
+  GlinkDigestView,
   GlinkEmbed,
   GlinkNotificationBell,
   GlinkProvider,
@@ -83,6 +91,7 @@ export {
   buildWidgetScriptTag,
   createDesktopGlinkClient,
   createGlinkClient,
+  createGlinkIntakeClient,
   createGlinkSpotlightCommands,
   createGlinkStore,
   createLocalStorageTokenStorage,
@@ -95,6 +104,7 @@ export {
   isGlinkVideoMime,
   isSafeMediaOrLinkUrl,
   mountGlinkWidget,
+  solveGlinkPow,
   useGlink,
   useGlinkAccount,
   useGlinkBell,

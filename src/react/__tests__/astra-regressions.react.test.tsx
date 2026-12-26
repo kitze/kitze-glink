@@ -244,7 +244,7 @@ describe("GlinkThreadView requestId isolation", () => {
 
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url === "/api/glink/status") return jsonResponse(makeStatus());
+      if (url === "/api/glink/status?channel=stable") return jsonResponse(makeStatus());
       if (url === "/api/glink/requests/req_a" && (!init?.method || init.method === "GET")) {
         return jsonResponse(makeThread("req_a", "Thread A"));
       }
@@ -356,7 +356,7 @@ describe("GlinkReportDialog regressions", () => {
     const store = createGlinkStore({
       fetchImpl: async (input, init) => {
         const url = String(input);
-        if (url === "/api/glink/status") return jsonResponse(makeStatus());
+        if (url === "/api/glink/status?channel=stable") return jsonResponse(makeStatus());
         if (url === "/api/glink/requests" && init?.method === "POST") {
           createCalls++;
           return dCreate.promise;
@@ -468,7 +468,7 @@ describe("GlinkReportDialog regressions", () => {
       const store = createGlinkStore({
         fetchImpl: async (input, init) => {
           const url = String(input);
-          if (url === "/api/glink/status") return jsonResponse(makeStatus());
+          if (url === "/api/glink/status?channel=stable") return jsonResponse(makeStatus());
           if (url === "/api/glink/uploads") {
             uploadCalls++;
             return jsonResponse({
@@ -549,7 +549,7 @@ describe("GlinkReportDialog regressions", () => {
 
     const store = createGlinkStore({
       fetchImpl: async (input, init) => {
-        if (String(input) === "/api/glink/status") return jsonResponse(makeStatus());
+        if (String(input) === "/api/glink/status?channel=stable") return jsonResponse(makeStatus());
         if (String(input) === "/api/glink/requests" && init?.method === "POST") {
           createCalls++;
           return jsonResponse({
@@ -636,8 +636,8 @@ describe("GlinkNotificationBell regressions", () => {
     const store = createGlinkStore({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url === "/api/glink/status") return jsonResponse(makeStatus());
-        if (url === "/api/glink/changelogs") return dChangelogs.promise;
+        if (url === "/api/glink/status?channel=stable") return jsonResponse(makeStatus());
+        if (url === "/api/glink/changelogs?channel=stable") return dChangelogs.promise;
         if (url === "/api/glink/changelogs/seen") {
           seenCalls++;
           return jsonResponse({ ok: true, count: 1 });
@@ -653,7 +653,7 @@ describe("GlinkNotificationBell regressions", () => {
       </GlinkProvider>,
     );
 
-    const bell = screen.getByRole("button", { name: /Notifications/i });
+    const bell = screen.getByRole("button", { name: /Updates and feedback/i });
     fireEvent.click(bell); // open
     fireEvent.click(bell); // close before changelogs resolve
 
@@ -674,12 +674,12 @@ describe("GlinkNotificationBell regressions", () => {
     let attempts = 0;
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      if (url === "/api/glink/status") {
+      if (url === "/api/glink/status?channel=stable") {
         attempts++;
         if (attempts === 1) return jsonResponse({ error: "Service unavailable" }, 503);
         return jsonResponse(makeStatus());
       }
-      if (url === "/api/glink/changelogs") {
+      if (url === "/api/glink/changelogs?channel=stable") {
         return jsonResponse({ changelogs: [sampleChangelog], unseenCount: 1, unreadCount: 1 });
       }
       return jsonResponse({ ok: true, count: 1 });
@@ -691,7 +691,7 @@ describe("GlinkNotificationBell regressions", () => {
       </GlinkProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Notifications/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Updates and feedback/i }));
     expect(await screen.findByText("Service unavailable")).toBeInTheDocument();
     expect(screen.queryByText("No updates yet.")).not.toBeInTheDocument();
 
@@ -703,7 +703,7 @@ describe("GlinkNotificationBell regressions", () => {
     let enabled = false;
     const store = createGlinkStore({
       fetchImpl: async (input) => {
-        if (String(input) === "/api/glink/status") {
+        if (String(input) === "/api/glink/status?channel=stable") {
           return jsonResponse(makeStatus({ enabled }));
         }
         return jsonResponse({ changelogs: [], unseenCount: 0, unreadCount: 0 });
@@ -758,7 +758,7 @@ describe("GlinkClaimModal regressions", () => {
     const store = createGlinkStore({
       fetchImpl: async (input, init) => {
         const url = String(input);
-        if (url === "/api/glink/status") {
+        if (url === "/api/glink/status?channel=stable") {
           return jsonResponse(makeStatus({ glinkAccount: account }));
         }
         if (url === "/api/glink/account/claim-handoff") {
@@ -864,7 +864,7 @@ describe("GlinkClaimModal regressions", () => {
     const store = createGlinkStore({
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url === "/api/glink/status") {
+        if (url === "/api/glink/status?channel=stable") {
           return jsonResponse(makeStatus({ glinkAccount: linked ? account : null }));
         }
         if (url === "/api/glink/account/claim-handoff") {

@@ -12,9 +12,11 @@ import {
   useGlinkAccount,
   useGlinkRequests,
   useGlinkStatus,
-  useGlinkUpload,
   type GlinkThemeMode,
 } from "./context.js";
+import { ClaimLink } from "./Intake.js";
+import { useComposerUploads } from "./composer.js";
+import type { IntakeClaimLink } from "../core/intake-types.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
 import { GlinkDesktopAuthPanel } from "./GlinkDesktopAuthPanel.js";
 import { useDialogFocus } from "./focus.js";
@@ -26,7 +28,8 @@ const MAX_DIAGNOSTICS_LENGTH = 16_000;
 const DEFAULT_DIAGNOSTICS_TIMEOUT_MS = 5_000;
 const DIAGNOSTICS_SECTION_PREFIX = "\n\n---\nDiagnostics:\n```text\n";
 const DIAGNOSTICS_SECTION_SUFFIX = "\n```";
-const UNSAFE_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const UNSAFE_CONTROL_CHAR_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
 function sanitizeDiagnosticsText(raw: string, maxLength: number): string {
   if (maxLength <= 0) return "";
@@ -99,9 +102,7 @@ const FALLBACK_CATEGORIES: GlinkCategory[] = [
 ];
 
 export type GlinkDiagnosticsProvider = () =>
-  | Promise<string | null>
-  | string
-  | null;
+  Promise<string | null> | string | null;
 
 export interface GlinkReportDialogProps {
   open: boolean;
@@ -135,7 +136,29 @@ export function GlinkReportDialog({
   theme: themeProp,
   className,
 }: GlinkReportDialogProps) {
-  const { theme: providerTheme, desktopMode } = useGlink();
+  const {
+    theme: providerTheme,
+    desktopMode,
+    client: { intake },
+  } = useGlink();
+  const [email, setEmail] = useState("");
+  const [submitted, setSubmitted] = useState<
+    (IntakeClaimLink & { id: string }) | null
+  >(null);
+  const [directCategories, setDirectCategories] = useState<GlinkCategory[]>([]);
+  const maxContent = intake ? 10_000 : MAX_CONTENT_LENGTH;
+  useEffect(() => {
+    if (!open || !intake) return;
+    const controller = new AbortController();
+    void intake
+      .getCategories(controller.signal)
+      .then(({ categories }) => {
+        if (!controller.signal.aborted && categories)
+          setDirectCategories(categories);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [intake, open]);
   const {
     status,
     loading: statusLoading,
@@ -156,24 +179,24 @@ export function GlinkReportDialog({
   const {
     uploads,
     uploading,
-    readyImageIds,
+    flush,
     error: uploadError,
     uploadFiles,
     removeUpload,
     clearUploads,
-  } = useGlinkUpload();
+  } = useComposerUploads();
 
   const resolvedTheme = themeProp ?? providerTheme;
   const categories = useMemo(
     () =>
-      status?.categories && status.categories.length > 0
-        ? status.categories
-        : FALLBACK_CATEGORIES,
-    [status?.categories],
+      intake
+        ? directCategories
+        : status?.categories && status.categories.length > 0
+          ? status.categories
+          : FALLBACK_CATEGORIES,
+    [intake, status?.categories, directCategories],
   );
-  const usingRealCategories = Boolean(
-    status?.categories && status.categories.length > 0,
-  );
+  const usingRealCategories = categories !== FALLBACK_CATEGORIES;
 
   const [categoryId, setCategoryId] = useState<string | undefined>(() =>
     resolveCategoryId(categories, defaultCategory),
@@ -222,9 +245,12 @@ export function GlinkReportDialog({
 
   const showDesktopAuth = desktopMode && needsDesktopAuth;
   const needsVerification =
-    !showDesktopAuth && Boolean(status && !emailVerified && !glinkAccount);
+    !intake &&
+    !showDesktopAuth &&
+    Boolean(status && !emailVerified && !glinkAccount);
   const authBlocked = showDesktopAuth || needsVerification;
-  const busy = submitting || collectingDiagnostics;
+  const busy =
+    submitting || collectingDiagnostics || Boolean(intake && uploading);
 
   useDialogFocus(open, dialogRef, {
     trapFocus: true,
@@ -238,6 +264,8 @@ export function GlinkReportDialog({
         wasOpenRef.current = false;
         dialogGenRef.current++;
         clearUploadsRef.current();
+        setSubmitted(null);
+        setEmail("");
         setChallengeId(null);
         setOtpCode("");
         setResendCooldown(0);
@@ -318,7 +346,9 @@ export function GlinkReportDialog({
     } catch (err) {
       if (dialogGenRef.current !== gen || !mountedRef.current) return;
       setVerifyError(
-        err instanceof Error ? err.message : "Failed to send verification code.",
+        err instanceof Error
+          ? err.message
+          : "Failed to send verification code.",
       );
     } finally {
       if (dialogGenRef.current === gen && mountedRef.current) {
@@ -384,17 +414,16 @@ export function GlinkReportDialog({
       setError("Details are required.");
       return;
     }
-    if (trimmedContent.length > MAX_CONTENT_LENGTH) {
+    if (trimmedContent.length > maxContent) {
       setError(
-        `Details must be ${MAX_CONTENT_LENGTH.toLocaleString()} characters or fewer.`,
+        `Details must be ${maxContent.toLocaleString()} characters or fewer.`,
       );
       return;
     }
 
     const submitGen = dialogGenRef.current;
     const capturedCategoryId = usingRealCategories ? categoryId : undefined;
-    const capturedImageIds =
-      readyImageIds.length > 0 ? [...readyImageIds] : undefined;
+
     const capturedEmailProof = emailProof ?? undefined;
 
     setError(null);
@@ -414,7 +443,7 @@ export function GlinkReportDialog({
           finalContent = appendDiagnosticsToContent(
             trimmedContent,
             rawDiagnostics,
-            MAX_CONTENT_LENGTH,
+            maxContent,
           );
         }
       } finally {
@@ -431,11 +460,14 @@ export function GlinkReportDialog({
     let created: GlinkCreatedRequest;
     try {
       const meta = collectMeta ? collectMeta() : undefined;
+      const ids = await flush();
+      if (dialogGenRef.current !== submitGen || !mountedRef.current) return;
       created = await createRequest({
         title: trimmedTitle,
         content: finalContent,
         categoryId: capturedCategoryId,
-        imageIds: capturedImageIds,
+        imageIds: ids.length ? ids : undefined,
+        ...(intake && email.trim() ? { reporterEmail: email.trim() } : {}),
         meta,
         emailProof: capturedEmailProof,
       });
@@ -455,6 +487,13 @@ export function GlinkReportDialog({
       setTitle("");
       setContent("");
       clearUploads();
+      if (intake && created.claimUrl && created.claimExpiresAt) {
+        setSubmitted({
+          id: created.id,
+          claimUrl: created.claimUrl,
+          claimExpiresAt: created.claimExpiresAt,
+        });
+      }
     }
 
     if (onSubmitted) {
@@ -470,7 +509,7 @@ export function GlinkReportDialog({
       }
     }
 
-    if (sameDialogOpening) {
+    if (sameDialogOpening && !intake) {
       try {
         onOpenChange(false);
       } catch (cbErr) {
@@ -500,208 +539,262 @@ export function GlinkReportDialog({
         aria-modal="true"
         aria-label="New report"
       >
-        <div className="glink-dialog-header">
-          <div
-            className="glink-segmented"
-            role="radiogroup"
-            aria-label="Category"
-          >
-            {categories.map((cat) => {
-              const active = categoryId === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  disabled={busy}
-                  className={cn(
-                    "glink-segmented-btn",
-                    active && "glink-segmented-btn-active",
-                  )}
-                  onClick={() => {
-                    if (!busy) setCategoryId(cat.id);
-                  }}
+        {submitted ? (
+          <div className="glink-dialog-body" role="status">
+            <strong>Report sent</strong>
+            <ClaimLink id={submitted.id} initial={submitted} />
+            <button
+              type="button"
+              autoFocus
+              className="glink-btn glink-btn-primary"
+              onClick={() => onOpenChange(false)}
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="glink-dialog-header">
+              {categories.length > 0 ? (
+                <div
+                  className="glink-segmented"
+                  role="radiogroup"
+                  aria-label="Category"
                 >
-                  {cat.name}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            className="glink-icon-btn"
-            onClick={() => onOpenChange(false)}
-            aria-label="Close"
-          >
-            <XIcon size={15} />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit}>
-          <div className="glink-dialog-body">
-            {showDesktopAuth && (
-              <GlinkDesktopAuthPanel
-                onAuthenticated={() => {
-                  setError(null);
-                }}
-              />
-            )}
-
-            {needsVerification && (
-              <div className="glink-verify-box" data-testid="glink-verify-step">
-                <div className="glink-verify-row">
-                  <span className="glink-verify-label">
-                    Verify {reportingEmail ?? "email"}
-                  </span>
-                  <button
-                    type="button"
-                    className="glink-btn glink-btn-secondary glink-btn-xs"
-                    onClick={handleSendCode}
-                    disabled={sendingCode || resendCooldown > 0}
-                  >
-                    {sendingCode
-                      ? "Sending…"
-                      : resendCooldown > 0
-                        ? `Resend (${resendCooldown}s)`
-                        : challengeId
-                          ? "Resend code"
-                          : "Send code"}
-                  </button>
+                  {categories.map((cat) => {
+                    const active = categoryId === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        disabled={busy}
+                        className={cn(
+                          "glink-segmented-btn",
+                          active && "glink-segmented-btn-active",
+                        )}
+                        onClick={() => {
+                          if (!busy) setCategoryId(cat.id);
+                        }}
+                      >
+                        {cat.name}
+                      </button>
+                    );
+                  })}
                 </div>
+              ) : (
+                <strong>New report</strong>
+              )}
 
-                {challengeId && (
-                  <div className="glink-verify-input-row">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      placeholder="6-digit code"
-                      aria-label="Verification code"
-                      className="glink-input glink-otp-input"
-                      value={otpCode}
-                      onChange={(e) =>
-                        setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="glink-btn glink-btn-primary glink-btn-xs"
-                      onClick={handleVerifyCode}
-                      disabled={otpCode.length !== 6 || verifyingCode}
-                    >
-                      {verifyingCode ? "Verifying…" : "Verify"}
-                    </button>
-                  </div>
-                )}
-
-                {verifyError && (
-                  <div className="glink-field-error" role="alert">
-                    {verifyError}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="glink-field">
-              <label className="glink-sr-only" htmlFor="glink-report-title">
-                Title
-              </label>
-              <input
-                ref={titleInputRef}
-                id="glink-report-title"
-                type="text"
-                className="glink-input glink-title-input"
-                placeholder="Summary"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                disabled={busy}
-                required
-              />
-            </div>
-
-            <div className="glink-field">
-              <label className="glink-sr-only" htmlFor="glink-report-content">
-                Description
-              </label>
-              <textarea
-                id="glink-report-content"
-                className="glink-textarea"
-                rows={4}
-                placeholder="Details (paste screenshot anytime)"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                onPaste={handlePaste}
-                disabled={busy}
-                required
-              />
-            </div>
-
-            <GlinkAttachmentPicker
-              uploads={uploads}
-              onAddFiles={(files) => void uploadFiles(files)}
-              onRemove={removeUpload}
-              disabled={busy || authBlocked}
-            />
-
-            {diagnosticsProvider && (
-              <label className="glink-diagnostics-toggle">
-                <input
-                  type="checkbox"
-                  checked={includeDiagnostics}
-                  onChange={(e) => setIncludeDiagnostics(e.target.checked)}
-                  disabled={busy || authBlocked}
-                />
-                <span>Include diagnostics</span>
-              </label>
-            )}
-
-            {(error || uploadError) && (
-              <div className="glink-alert glink-alert-error" role="alert">
-                {error ?? uploadError}
-              </div>
-            )}
-          </div>
-
-          <div className="glink-dialog-footer">
-            <div className="glink-footer-meta">
-              {glinkAccount
-                ? `@${glinkAccount.username ?? glinkAccount.email}`
-                : reportingEmail ?? ""}
-            </div>
-
-            <div className="glink-footer-actions">
               <button
                 type="button"
-                className="glink-btn glink-btn-secondary"
+                className="glink-icon-btn"
                 onClick={() => onOpenChange(false)}
+                aria-label="Close"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="glink-btn glink-btn-primary"
-                disabled={
-                  authBlocked ||
-                  busy ||
-                  uploading ||
-                  !title.trim() ||
-                  !content.trim()
-                }
-              >
-                {collectingDiagnostics
-                  ? "Collecting diagnostics…"
-                  : submitting
-                    ? "Submitting…"
-                    : uploading
-                      ? "Uploading…"
-                      : "Submit"}
+                <XIcon size={15} />
               </button>
             </div>
-          </div>
-        </form>
+
+            <form onSubmit={handleSubmit}>
+              <div className="glink-dialog-body">
+                {showDesktopAuth && (
+                  <GlinkDesktopAuthPanel
+                    initialEmail={reportingEmail ?? ""}
+                    onAuthenticated={() => {
+                      setError(null);
+                    }}
+                  />
+                )}
+
+                {needsVerification && (
+                  <div
+                    className="glink-verify-box"
+                    data-testid="glink-verify-step"
+                  >
+                    <div className="glink-verify-row">
+                      <span className="glink-verify-label">
+                        Verify {reportingEmail ?? "email"}
+                      </span>
+                      <button
+                        type="button"
+                        className="glink-btn glink-btn-secondary glink-btn-xs"
+                        onClick={handleSendCode}
+                        disabled={sendingCode || resendCooldown > 0}
+                      >
+                        {sendingCode
+                          ? "Sending…"
+                          : resendCooldown > 0
+                            ? `Resend (${resendCooldown}s)`
+                            : challengeId
+                              ? "Resend code"
+                              : "Send code"}
+                      </button>
+                    </div>
+
+                    {challengeId && (
+                      <div className="glink-verify-input-row">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          autoFocus
+                          maxLength={6}
+                          placeholder="6-digit code"
+                          aria-label="Verification code"
+                          className="glink-input glink-otp-input"
+                          value={otpCode}
+                          onChange={(e) =>
+                            setOtpCode(
+                              e.target.value.replace(/\D/g, "").slice(0, 6),
+                            )
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="glink-btn glink-btn-primary glink-btn-xs"
+                          onClick={handleVerifyCode}
+                          disabled={otpCode.length !== 6 || verifyingCode}
+                        >
+                          {verifyingCode ? "Verifying…" : "Verify"}
+                        </button>
+                      </div>
+                    )}
+
+                    {verifyError && (
+                      <div className="glink-field-error" role="alert">
+                        {verifyError}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="glink-field">
+                  <label className="glink-sr-only" htmlFor="glink-report-title">
+                    Title
+                  </label>
+                  <input
+                    ref={titleInputRef}
+                    id="glink-report-title"
+                    type="text"
+                    className="glink-input glink-title-input"
+                    maxLength={intake ? 200 : undefined}
+                    placeholder="Summary"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    disabled={busy}
+                    required
+                  />
+                </div>
+
+                <div className="glink-field">
+                  <label
+                    className="glink-sr-only"
+                    htmlFor="glink-report-content"
+                  >
+                    Description
+                  </label>
+                  <textarea
+                    id="glink-report-content"
+                    className="glink-textarea"
+                    maxLength={intake ? maxContent : undefined}
+                    rows={4}
+                    placeholder="Details (paste screenshot anytime)"
+                    value={content}
+                    onChange={(e) => setContent(e.target.value)}
+                    onPaste={handlePaste}
+                    disabled={busy}
+                    required
+                  />
+                </div>
+
+                {intake && (
+                  <div className="glink-field">
+                    <input
+                      className="glink-input"
+                      inputMode="email"
+                      autoComplete="email"
+                      aria-label="Email (optional)"
+                      placeholder="Email for replies (optional)"
+                      disabled={busy}
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                    />
+                    {email.trim() && (
+                      <small>
+                        Check the address. Anyone with access to this inbox can
+                        claim the report.
+                      </small>
+                    )}
+                  </div>
+                )}
+                <GlinkAttachmentPicker
+                  intake={Boolean(intake)}
+                  uploads={uploads}
+                  onAddFiles={(files) => void uploadFiles(files)}
+                  onRemove={removeUpload}
+                  disabled={busy || authBlocked}
+                />
+
+                {diagnosticsProvider && (
+                  <label className="glink-diagnostics-toggle">
+                    <input
+                      type="checkbox"
+                      checked={includeDiagnostics}
+                      onChange={(e) => setIncludeDiagnostics(e.target.checked)}
+                      disabled={busy || authBlocked}
+                    />
+                    <span>Include diagnostics</span>
+                  </label>
+                )}
+
+                {(error || uploadError) && (
+                  <div className="glink-alert glink-alert-error" role="alert">
+                    {error ?? uploadError}
+                  </div>
+                )}
+              </div>
+
+              <div className="glink-dialog-footer">
+                <div className="glink-footer-meta">
+                  {glinkAccount
+                    ? `@${glinkAccount.username ?? glinkAccount.email}`
+                    : (reportingEmail ?? "")}
+                </div>
+
+                <div className="glink-footer-actions">
+                  <button
+                    type="button"
+                    className="glink-btn glink-btn-secondary"
+                    onClick={() => onOpenChange(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="glink-btn glink-btn-primary"
+                    disabled={
+                      authBlocked ||
+                      busy ||
+                      uploading ||
+                      !title.trim() ||
+                      !content.trim()
+                    }
+                  >
+                    {collectingDiagnostics
+                      ? "Collecting diagnostics…"
+                      : submitting
+                        ? "Submitting…"
+                        : uploading
+                          ? "Uploading…"
+                          : "Submit"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </>
+        )}
       </div>
     </div>
   );

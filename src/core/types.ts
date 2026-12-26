@@ -26,6 +26,7 @@ export interface GlinkStatus {
 }
 
 export interface GlinkAttachment {
+  requiresAuth?: boolean;
   id: string;
   url: string;
   mimeType: string;
@@ -91,6 +92,7 @@ export interface GlinkListChangelogsOptions {
 }
 
 export interface GlinkChangelogsResponse {
+  digest?: import("./intake-types.js").IntakeDigest;
   changelogs: GlinkChangelog[];
   unseenCount: number;
   unreadCount: number;
@@ -133,11 +135,13 @@ export interface GlinkRequestListItem {
 }
 
 export interface GlinkRequestsResponse {
+  nextCursor?: string | null;
   requests: GlinkRequestListItem[];
   unreadCount: number;
 }
 
 export interface GlinkCreateRequestInput {
+  reporterEmail?: string;
   title: string;
   content: string;
   categoryId?: string;
@@ -147,6 +151,8 @@ export interface GlinkCreateRequestInput {
 }
 
 export interface GlinkCreatedRequest {
+  claimUrl?: string;
+  claimExpiresAt?: string;
   id: string;
   title: string;
   content: string;
@@ -187,6 +193,7 @@ export interface GlinkThreadEvent {
 }
 
 export interface GlinkThread {
+  locked?: boolean;
   id: string;
   title: string;
   content: string;

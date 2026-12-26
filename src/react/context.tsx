@@ -28,6 +28,9 @@ import type {
   GlinkVisibilityMode,
 } from "../core/types.js";
 
+import { createIntakeAdapter } from "../core/intake-adapter.js";
+import { intakeChannel, type GlinkIntakeOptions } from "../core/intake.js";
+
 export type GlinkThemeMode = "light" | "dark" | "auto";
 
 interface GlinkContextValue {
@@ -40,6 +43,12 @@ const GlinkContext = createContext<GlinkContextValue | null>(null);
 const pendingDestroyStores = new WeakSet<GlinkStore>();
 
 export interface GlinkProviderProps extends GlinkClientOptions {
+  intakeKey?: string;
+  baseOrigin?: string;
+  appSlug?: string;
+  currentVersion?: string;
+  lastSeenVersion?: string;
+  reporterTokenStorage?: GlinkIntakeOptions["reporterTokenStorage"];
   /** Optional external store instance (takes precedence over client/baseUrl/fetchImpl). */
   store?: GlinkStore;
   /** Optional pre-configured client instance (e.g. from `createDesktopGlinkClient`). */
@@ -66,6 +75,12 @@ export interface GlinkProviderProps extends GlinkClientOptions {
 }
 
 export function GlinkProvider({
+  intakeKey,
+  baseOrigin,
+  appSlug,
+  currentVersion,
+  lastSeenVersion,
+  reporterTokenStorage,
   store: externalStore,
   client,
   desktopMode,
@@ -80,10 +95,38 @@ export function GlinkProvider({
   autoFetch = true,
   theme = "auto",
   channel,
-  app,
+  app = appSlug,
   visibilityMode,
   children,
 }: GlinkProviderProps) {
+  const direct = useMemo(
+    () =>
+      intakeKey === undefined
+        ? undefined
+        : createIntakeAdapter({
+            intakeKey,
+            baseOrigin,
+            appSlug: app,
+            currentVersion,
+            lastSeenVersion,
+            reporterTokenStorage,
+            fetchImpl,
+            channel: intakeChannel(channel),
+          }),
+    [
+      intakeKey,
+      baseOrigin,
+      app,
+      currentVersion,
+      lastSeenVersion,
+      reporterTokenStorage,
+      fetchImpl,
+      channel,
+    ],
+  );
+  if (direct && (client || externalStore)) {
+    throw new Error("Use intakeKey without a BFF client or store.");
+  }
   const scopeRef = useRef({ channel, app, visibilityMode });
   scopeRef.current = { channel, app, visibilityMode };
 
@@ -92,8 +135,8 @@ export function GlinkProvider({
       return { store: externalStore, isInternal: false };
     }
     const opts: GlinkStoreOptions = {
-      client,
-      desktopMode,
+      client: direct ?? client,
+      desktopMode: direct ? false : desktopMode,
       openExternalUrl,
       baseUrl,
       fetchImpl,
@@ -109,6 +152,7 @@ export function GlinkProvider({
     return { store: new GlinkStore(opts), isInternal: true };
   }, [
     externalStore,
+    direct,
     client,
     desktopMode,
     openExternalUrl,
@@ -277,6 +321,7 @@ export function useGlinkChangelogs() {
   const markAllRead = useCallback(() => store.markChangelogsRead(), [store]);
 
   return {
+    digest: snapshot.digest,
     changelogs: snapshot.changelogs,
     loaded: snapshot.changelogsLoaded,
     channel: snapshot.channel,
@@ -319,6 +364,7 @@ export function useGlinkRequests() {
 
   return {
     requests: snapshot.requests,
+    nextCursor: snapshot.nextRequestsCursor,
     loaded: snapshot.requestsLoaded,
     unreadCount: snapshot.unreadRequestsCount,
     loading: snapshot.loading.requests,
