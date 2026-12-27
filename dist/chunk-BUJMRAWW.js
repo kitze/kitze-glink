@@ -427,7 +427,7 @@ function mediaLimits(intake) {
 function inputMediaLimits(limits, { prepareFile, maxRawFileBytes }) {
   return {
     image: maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
-    video: maxRawFileBytes?.video ?? (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video)
+    video: prepareFile ? maxRawFileBytes?.video ?? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : Math.min(maxRawFileBytes?.video ?? limits.video, limits.video)
   };
 }
 function formatMediaSize(bytes) {
@@ -5561,4 +5561,4 @@ export {
   createGlinkSpotlightCommands,
   GlinkMyReports
 };
-//# sourceMappingURL=chunk-QGD6ZKQD.js.map
+//# sourceMappingURL=chunk-BUJMRAWW.js.map

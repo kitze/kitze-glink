@@ -50,9 +50,9 @@ export function inputMediaLimits(
 ) {
   return {
     image: maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
-    video:
-      maxRawFileBytes?.video ??
-      (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video),
+    video: prepareFile
+      ? (maxRawFileBytes?.video ?? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES)
+      : Math.min(maxRawFileBytes?.video ?? limits.video, limits.video),
   };
 }
 

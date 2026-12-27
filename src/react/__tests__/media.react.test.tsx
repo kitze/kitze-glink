@@ -393,15 +393,25 @@ describe("clipboard content", () => {
   });
 });
 
-it.each([true, false])(
-  "shows the real video limit without a hook (Intake %s)",
-  async (intake) => {
+it.each([
+  { intake: true, custom: undefined, expected: 25 },
+  { intake: false, custom: undefined, expected: 100 },
+  { intake: true, custom: 500, expected: 25 },
+  { intake: false, custom: 500, expected: 100 },
+  { intake: true, custom: 10, expected: 10 },
+  { intake: false, custom: 10, expected: 10 },
+])(
+  "shows and enforces $expected MiB without a hook (Intake $intake, custom $custom)",
+  async ({ intake, custom, expected }) => {
     await act(async () => {
       render(
         <GlinkProvider
           autoFetch={false}
           fetchImpl={fetchImpl}
           intakeKey={intake ? intakeKey : undefined}
+          maxRawFileBytes={
+            custom === undefined ? undefined : { video: custom * MiB }
+          }
         >
           <GlinkReportDialog open onOpenChange={vi.fn()} />
         </GlinkProvider>,
@@ -409,14 +419,12 @@ it.each([true, false])(
     });
     expect(
       screen.getByText(
-        intake
-          ? "5 files · 50 MiB img / 25 MiB vid"
-          : "50 MiB img / 100 MiB vid",
+        `${intake ? "5 files · " : ""}50 MiB img / ${expected} MiB vid`,
       ),
     ).toBeInTheDocument();
-    attach(file("large.mp4", "video/mp4", 300 * MiB));
+    attach(file("large.mp4", "video/mp4", 600 * MiB));
     expect(screen.getByRole("alert")).toHaveTextContent(
-      `Video exceeds ${intake ? 25 : 100} MiB limit.`,
+      `Video exceeds ${expected} MiB limit.`,
     );
   },
 );
