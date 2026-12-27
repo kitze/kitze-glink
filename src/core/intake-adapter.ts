@@ -74,6 +74,22 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
   let repliesCheckedAt: string | undefined;
   let unreadCount = 0;
   let replies = 0;
+  // Intake only exposes a shared reply cursor. Track individual reads locally
+  // until the last outstanding report is read, keeping other replies visible.
+  const openedReplies = new Map<string, string>();
+  const readReplies = new Map<string, string>();
+  function reportItem(report: IntakeReport) {
+    const seen = readReplies.get(report.id);
+    if (
+      seen &&
+      report.lastOwnerReplyAt &&
+      Date.parse(report.lastOwnerReplyAt) > Date.parse(seen)
+    ) {
+      readReplies.delete(report.id);
+      replies++;
+    }
+    return request(report, readReplies.get(report.id) ?? read("replies"));
+  }
 
   function read(key: string) {
     try {
@@ -176,7 +192,10 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
           ? intake.getStatus({ channel, app, since: replySince, signal })
           : undefined,
       ]);
-      const unreadReplies = (inbox ?? news).unreadReplies ?? 0;
+      const unreadReplies = Math.max(
+        0,
+        ((inbox ?? news).unreadReplies ?? 0) - readReplies.size,
+      );
       if (sequence === statusSequence && !signal?.aborted) {
         repliesCheckedAt = (inbox ?? news).checkedAt;
         checkedAt = news.checkedAt;
@@ -213,6 +232,8 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
     },
     markRepliesRead() {
       if (repliesCheckedAt) save("replies", repliesCheckedAt);
+      openedReplies.clear();
+      readReplies.clear();
       replies = 0;
     },
     async getRequests({ signal, status, cursor } = {}) {
@@ -225,13 +246,16 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
           (r) =>
             !status || status === "all" || r.closed === (status === "closed"),
         )
-        .map((r) => request(r, read("replies")));
+        .map(reportItem);
       return { requests, nextCursor, unreadCount: replies };
     },
     async getRequest(id, opts) {
       const { report } = await intake.getReport(id, opts?.signal);
+      const item = reportItem(report);
+      if (!opts?.signal?.aborted && item.unread && report.lastOwnerReplyAt)
+        openedReplies.set(id, report.lastOwnerReplyAt);
       return {
-        ...request(report, read("replies")),
+        ...item,
         locked: report.locked,
         content: report.content ?? "",
         images: report.attachments ?? [],
@@ -279,7 +303,22 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
     },
     markChangelogsSeen: async () => ({ ok: true, count: 0 }),
     markChangelogsUnread: unsupported,
-    markRequestRead: unsupported,
+    async markRequestRead(id) {
+      const timestamp = openedReplies.get(id);
+      if (timestamp) {
+        openedReplies.delete(id);
+        readReplies.set(id, timestamp);
+        replies = Math.max(0, replies - 1);
+        if (!replies && repliesCheckedAt) {
+          const cursor = Date.parse(repliesCheckedAt);
+          save("replies", repliesCheckedAt);
+          for (const [reportId, seen] of readReplies) {
+            if (Date.parse(seen) <= cursor) readReplies.delete(reportId);
+          }
+        }
+      }
+      return { ok: true };
+    },
     markRequestUnread: unsupported,
     closeRequest: unsupported,
     reopenRequest: unsupported,

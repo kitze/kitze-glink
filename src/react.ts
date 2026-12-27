@@ -8,6 +8,9 @@ export {
   useGlinkThread,
   useGlinkUpload,
   useGlinkAccount,
+  type GlinkPrepareFile,
+  type GlinkPrepareFileContext,
+  type GlinkRawFileLimits,
   type GlinkProviderProps,
   type GlinkThemeMode,
   type GlinkUploadItem,
@@ -71,3 +74,8 @@ export {
   GlinkDesktopAuthPanel,
   type GlinkDesktopAuthPanelProps,
 } from "./react/GlinkDesktopAuthPanel.js";
+export { GLINK_PREPARE_FILE_EXTRA_ACCEPT } from "./react/composer.js";
+export {
+  GlinkMyReports,
+  type GlinkMyReportsProps,
+} from "./react/GlinkMyReports.js";

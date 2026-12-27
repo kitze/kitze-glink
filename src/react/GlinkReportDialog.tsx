@@ -4,20 +4,22 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
 } from "react";
 import type { GlinkCategory, GlinkCreatedRequest } from "../core/types.js";
 import {
+  useComposerUploads,
   useGlink,
   useGlinkAccount,
   useGlinkContext,
   useGlinkRequests,
   useGlinkStatus,
+  type GlinkFileOptions,
   type GlinkReporterDefaults,
   type GlinkThemeMode,
 } from "./context.js";
 import { ClaimLink } from "./Intake.js";
-import { useComposerUploads } from "./composer.js";
 import { sanitizeIntakeMeta } from "../core/intake.js";
 import type { IntakeClaimLink } from "../core/intake-types.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
@@ -218,7 +220,8 @@ function IntakeContactFields({
   );
 }
 
-export interface GlinkReportDialogProps extends GlinkReporterDefaults {
+export interface GlinkReportDialogProps
+  extends GlinkReporterDefaults, GlinkFileOptions {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultCategory?: "bug" | "feature" | "improvement" | (string & {});
@@ -248,6 +251,8 @@ export function GlinkReportDialog({
   defaultIncludeDiagnostics = false,
   defaultReporterEmail,
   defaultReporterName,
+  prepareFile,
+  maxRawFileBytes,
   onSubmitted,
   theme: themeProp,
   className,
@@ -304,7 +309,9 @@ export function GlinkReportDialog({
     uploadFiles,
     removeUpload,
     clearUploads,
-  } = useComposerUploads();
+    flushing,
+    prepareFile: effectivePrepareFile,
+  } = useComposerUploads({ prepareFile, maxRawFileBytes });
 
   const resolvedTheme = themeProp ?? providerTheme;
   const categories = useMemo(
@@ -337,6 +344,8 @@ export function GlinkReportDialog({
   const [resendCooldown, setResendCooldown] = useState(0);
   const [verifyError, setVerifyError] = useState<string | null>(null);
 
+  const dragDepth = useRef(0);
+  const [dragging, setDragging] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
@@ -369,8 +378,7 @@ export function GlinkReportDialog({
     !showDesktopAuth &&
     Boolean(status && !emailVerified && !glinkAccount);
   const authBlocked = showDesktopAuth || needsVerification;
-  const busy =
-    submitting || collectingDiagnostics || Boolean(intake && uploading);
+  const busy = submitting || collectingDiagnostics || flushing;
 
   useDialogFocus(open, dialogRef, {
     trapFocus: true,
@@ -381,6 +389,8 @@ export function GlinkReportDialog({
   useEffect(() => {
     if (!open) {
       if (wasOpenRef.current) {
+        dragDepth.current = 0;
+        setDragging(false);
         wasOpenRef.current = false;
         dialogGenRef.current++;
         clearUploadsRef.current();
@@ -498,8 +508,14 @@ export function GlinkReportDialog({
     }
   };
 
-  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (authBlocked || busy) return;
+  const canAttach = !authBlocked && !busy && !submitted;
+  const hasFiles = (e: DragEvent) =>
+    e.dataTransfer.types?.includes("Files") ||
+    e.dataTransfer.files?.length ||
+    Array.from(e.dataTransfer.items ?? []).some((item) => item.kind === "file");
+
+  const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
+    if (!canAttach) return;
     const pastedFiles: File[] = [];
     if (e.clipboardData?.items) {
       for (const item of Array.from(e.clipboardData.items)) {
@@ -508,7 +524,8 @@ export function GlinkReportDialog({
           if (f) pastedFiles.push(f);
         }
       }
-    } else if (e.clipboardData?.files?.length) {
+    }
+    if (!pastedFiles.length && e.clipboardData?.files?.length) {
       pastedFiles.push(...Array.from(e.clipboardData.files));
     }
 
@@ -672,7 +689,35 @@ export function GlinkReportDialog({
         role="dialog"
         aria-modal="true"
         aria-label="New report"
+        onPaste={handlePaste}
+        onDragEnter={(e) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          if (canAttach && ++dragDepth.current === 1) setDragging(true);
+        }}
+        onDragOver={(e) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = canAttach ? "copy" : "none";
+        }}
+        onDragLeave={() => {
+          if (dragDepth.current && --dragDepth.current === 0)
+            setDragging(false);
+        }}
+        onDrop={(e) => {
+          dragDepth.current = 0;
+          setDragging(false);
+          // The picker's own dropzone may already have handled this event.
+          if (e.defaultPrevented || !hasFiles(e)) return;
+          e.preventDefault();
+          if (canAttach) void uploadFiles(e.dataTransfer.files);
+        }}
       >
+        {dragging && canAttach && (
+          <div className="glink-drop-overlay">
+            Drop images or videos to attach
+          </div>
+        )}
         {submitted ? (
           <div className="glink-dialog-body" role="status">
             <strong>Report sent</strong>
@@ -837,7 +882,6 @@ export function GlinkReportDialog({
                     placeholder="Details (paste screenshot anytime)"
                     value={content}
                     onChange={(e) => setContent(e.target.value)}
-                    onPaste={handlePaste}
                     disabled={busy}
                     required
                   />
@@ -848,6 +892,7 @@ export function GlinkReportDialog({
                 )}
                 <GlinkAttachmentPicker
                   intake={Boolean(intake)}
+                  prepareFile={effectivePrepareFile}
                   uploads={uploads}
                   onAddFiles={(files) => void uploadFiles(files)}
                   onRemove={removeUpload}
@@ -903,7 +948,8 @@ export function GlinkReportDialog({
                       ? "Collecting diagnostics…"
                       : submitting
                         ? "Submitting…"
-                        : uploading
+                        : uploading &&
+                            !uploads.some((item) => item.status === "preparing")
                           ? "Uploading…"
                           : "Submit"}
                   </button>

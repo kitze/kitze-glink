@@ -10,15 +10,19 @@ import {
 import { isGlinkVideoMime } from "../core/client.js";
 import { isAllowedRemoteUrl, isSafeMediaOrLinkUrl } from "../core/embed.js";
 import type { GlinkAttachment } from "../core/types.js";
-import { useComposerUploads } from "./composer.js";
 import { ClaimLink, PrivateMedia } from "./Intake.js";
-import { useGlink, useGlinkThread } from "./context.js";
+import {
+  useComposerUploads,
+  useGlink,
+  useGlinkThread,
+  type GlinkFileOptions,
+} from "./context.js";
 import { GlinkAttachmentPicker } from "./GlinkAttachmentPicker.js";
 import { ArrowLeftIcon, CheckIcon, RotateCcwIcon, SendIcon } from "./icons.js";
 import { RelativeDate } from "./RelativeDate.js";
 import { cn } from "./utils.js";
 
-export interface GlinkThreadViewProps {
+export interface GlinkThreadViewProps extends GlinkFileOptions {
   requestId: string;
   onBack?: () => void;
   className?: string;
@@ -88,6 +92,8 @@ export function GlinkThreadView(props: GlinkThreadViewProps) {
 
 function GlinkThreadViewInner({
   requestId,
+  prepareFile,
+  maxRawFileBytes,
   onBack,
   className,
 }: GlinkThreadViewProps) {
@@ -114,7 +120,9 @@ function GlinkThreadViewInner({
     uploadFiles,
     removeUpload,
     clearUploads,
-  } = useComposerUploads();
+    flushing,
+    prepareFile: effectivePrepareFile,
+  } = useComposerUploads({ prepareFile, maxRawFileBytes });
 
   const [replyText, setReplyText] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -452,15 +460,16 @@ function GlinkThreadViewInner({
             onChange={(e) => setReplyText(e.target.value)}
             onPaste={handlePaste}
             onKeyDown={handleKeyDown}
-            disabled={submitting || Boolean(intake && uploading)}
+            disabled={submitting || flushing}
           />
           <div className="glink-reply-actions">
             <GlinkAttachmentPicker
               intake={Boolean(intake)}
+              prepareFile={effectivePrepareFile}
               uploads={uploads}
               onAddFiles={(files) => void uploadFiles(files)}
               onRemove={removeUpload}
-              disabled={submitting || Boolean(intake && uploading)}
+              disabled={submitting || flushing}
               compact
             />
             <button

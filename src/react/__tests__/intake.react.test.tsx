@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GlinkDigestView,
+  GlinkMyReports,
   GlinkNotificationBell,
   GlinkProvider,
   GlinkReportDialog,
@@ -767,4 +768,176 @@ describe("Direct mode", () => {
       ).toBeInTheDocument();
     },
   );
+});
+
+describe("inline My reports", () => {
+  it("loads the shared inbox, filters locally, paginates, drills in and syncs reads with the Bell", async () => {
+    const { fetchImpl } = fixture();
+    const token = "r".repeat(40);
+    const storage = { get: () => token, set: vi.fn() };
+    const recent = {
+      ...report,
+      lastOwnerReplyAt: "2026-01-12T00:00:00Z",
+      category: { id: "b", name: "Bug" },
+    };
+    let lists = 0;
+    const fetchReports: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/status"))
+        return Response.json({
+          checkedAt: report.createdAt,
+          unreadChangelogs: 0,
+          unreadReplies: 1,
+        });
+      if (url.pathname.endsWith("/reports")) {
+        lists++;
+        expect(new Headers(init?.headers).get("X-Glink-Reporter-Token")).toBe(
+          token,
+        );
+        if (url.searchParams.get("cursor") === "p2")
+          return Response.json({
+            reports: [
+              {
+                ...report,
+                id: "c",
+                title: "Fixed typo",
+                closed: true,
+                status: "Done",
+              },
+            ],
+          });
+        return Response.json({ reports: [recent], nextCursor: "p2" });
+      }
+      if (url.pathname.endsWith("/reports/r"))
+        return Response.json({
+          report: {
+            ...recent,
+            comments: [
+              {
+                id: "reply",
+                text: "Reproduced",
+                author: { kind: "owner" },
+                createdAt: recent.lastOwnerReplyAt,
+                attachments: [],
+              },
+            ],
+          },
+        });
+      return fetchImpl(input, init);
+    };
+    render(
+      <GlinkProvider
+        intakeKey={intakeKey}
+        reporterTokenStorage={storage}
+        fetchImpl={fetchReports}
+        pollIntervalMs={0}
+      >
+        <GlinkNotificationBell />
+        <GlinkMyReports
+          extraContent={<p>Legacy reports</p>}
+          footer={<p>Archive</p>}
+        />
+      </GlinkProvider>,
+    );
+    expect(screen.getByText("Loading reports…")).toBeInTheDocument();
+    await screen.findByText("Flicker");
+    expect(screen.getByText("Legacy reports")).toBeInTheDocument();
+    expect(screen.getByText("Archive")).toBeInTheDocument();
+    expect(screen.getByTestId("glink-bell-badge")).toHaveTextContent("1");
+    expect(screen.getByLabelText("New reply")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Load more"));
+    await screen.findByText("Fixed typo");
+    const filter = (name: string) =>
+      fireEvent.click(screen.getByRole("button", { name }));
+    filter("Closed");
+    expect(screen.queryByText("Flicker")).toBeNull();
+    filter("Open");
+    expect(screen.queryByText("Fixed typo")).toBeNull();
+    filter("All");
+    expect(screen.getByText("Fixed typo")).toBeInTheDocument();
+    expect(lists).toBe(2);
+    fireEvent.click(screen.getByText("Flicker"));
+    await screen.findByText("Reproduced");
+    await waitFor(() =>
+      expect(screen.queryByTestId("glink-bell-badge")).toBeNull(),
+    );
+    fireEvent.click(screen.getByText("Get claim link"));
+    await screen.findByText("Valid for 1 hour");
+    fireEvent.click(screen.getByText("Back"));
+    expect(screen.queryByLabelText("New reply")).toBeNull();
+    filter("Refresh");
+    await waitFor(() => expect(lists).toBe(3));
+    expect(screen.queryByLabelText("New reply")).toBeNull();
+    expect(storage.set).not.toHaveBeenCalled();
+  });
+
+  it("opens the empty state CTA with contact, media, category and diagnostics overrides", async () => {
+    const { fetchImpl, calls } = fixture();
+    const prepareFile = vi.fn((file: File) => file);
+    const inherited = vi.fn((file: File) => file);
+    const fetchEmpty: typeof fetch = (input, init) =>
+      String(input).endsWith("/reports") && init?.method !== "POST"
+        ? Promise.resolve(Response.json({ reports: [] }))
+        : fetchImpl(input, init);
+    render(
+      <GlinkProvider
+        intakeKey={intakeKey}
+        fetchImpl={fetchEmpty}
+        prepareFile={inherited}
+        pollIntervalMs={0}
+      >
+        <GlinkMyReports
+          showHeader={false}
+          defaultCategory="feature"
+          prepareFile={prepareFile}
+          maxRawFileBytes={{ image: 2 }}
+          defaultReporterEmail="me@example.com"
+          defaultReporterName="Kim"
+          diagnosticsProvider={() => "Diagnostic sample"}
+          defaultIncludeDiagnostics
+          collectMeta={() => ({ os: "Mac" })}
+        />
+      </GlinkProvider>,
+    );
+    await screen.findByText("No reports yet.");
+    expect(screen.queryByRole("heading")).toBeNull();
+    fireEvent.click(screen.getByText("+ Report"));
+    expect(screen.getByLabelText("Email (optional)")).toHaveValue(
+      "me@example.com",
+    );
+    expect(screen.getByLabelText("Name (optional)")).toHaveValue("Kim");
+    expect(
+      await screen.findByRole("radio", { name: "Feature" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByLabelText("Include diagnostics")).toBeChecked();
+    fireEvent.change(screen.getByLabelText("Attach files"), {
+      target: {
+        files: [
+          new File(["abc"], "big.png", { type: "image/png" }),
+          new File(["a"], "ok.png", { type: "image/png" }),
+        ],
+      },
+    });
+    expect(prepareFile).toHaveBeenCalledTimes(1);
+    expect(inherited).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("Remove big.png"));
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "Issue" },
+    });
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "Details" },
+    });
+    fireEvent.click(screen.getByText("Submit"));
+    await screen.findByText("Report sent");
+    const sent = JSON.parse(
+      String(calls.find((c) => c.path === "/reports")!.init.body),
+    );
+    expect(sent).toMatchObject({
+      meta: { os: "Mac" },
+      reporterName: "Kim",
+      reporterEmail: "me@example.com",
+      attachmentIds: ["file"],
+    });
+    expect(sent.content).toContain("Diagnostic sample");
+  });
 });

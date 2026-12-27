@@ -4,6 +4,7 @@ import {
   createGlinkSpotlightCommands,
   GlinkClaimModal,
   GlinkEmbed,
+  GlinkMyReports,
   GlinkNotificationBell,
   GlinkProvider,
   GlinkReportDialog,
@@ -1515,4 +1516,36 @@ describe("v0.2.0 React channel scoping & opt-in async diagnostics", () => {
       "Still submits even if diagnostics fails.",
     );
   });
+});
+
+it("reading an external reply in the Bell clears the inline My reports unread dot", async () => {
+  const read = vi.fn();
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("/status")) return jsonResponse(makeBaseStatus());
+    if (url.endsWith("/requests"))
+      return jsonResponse({ requests: [sampleRequestItem], unreadCount: 1 });
+    if (url.endsWith("/read")) {
+      read();
+      return jsonResponse({ ok: true });
+    }
+    return jsonResponse(sampleThread);
+  };
+  render(
+    <GlinkProvider fetchImpl={fetchImpl} pollIntervalMs={0}>
+      <GlinkMyReports />
+      <GlinkNotificationBell defaultTab="requests" />
+    </GlinkProvider>,
+  );
+  await screen.findByLabelText("New reply");
+  fireEvent.click(
+    screen.getByRole("button", { name: /Updates and feedback/i }),
+  );
+  const titles = await screen.findAllByText(sampleRequestItem.title);
+  expect(titles).toHaveLength(2);
+  fireEvent.click(titles[1]!);
+  await screen.findByText(sampleThread.content);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(screen.queryByLabelText("New reply")).toBeNull();
+  expect(screen.getByTestId("glink-bell-badge")).toHaveTextContent("2");
 });

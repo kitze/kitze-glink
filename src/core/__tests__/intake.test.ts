@@ -4,6 +4,9 @@ import {
   createGlinkIntakeClient,
   createGlinkStore,
   GLINK_INTAKE_MAX_BYTES,
+  GLINK_INTAKE_MAX_VIDEO_BYTES,
+  GLINK_INTAKE_MAX_IMAGE_BYTES,
+  GLINK_INTAKE_MAX_FILES,
   solveGlinkPow,
   type IntakeTokenStore,
 } from "../../core.js";
@@ -209,13 +212,38 @@ describe("Intake v1", () => {
     expect(bytes.length).toBeLessThanOrEqual(4096);
   });
 
+  it("enforces five attachments and per-type byte limits before proof", async () => {
+    const { client, calls } = mockClient();
+    expect(GLINK_INTAKE_MAX_FILES).toBe(5);
+    expect(GLINK_INTAKE_MAX_VIDEO_BYTES).toBe(25 * 1024 ** 2);
+    expect(GLINK_INTAKE_MAX_IMAGE_BYTES).toBe(10 * 1024 ** 2);
+    const video = (size: number) =>
+      Object.defineProperty(new Blob(["x"], { type: "video/webm" }), "size", {
+        value: size,
+      });
+    await expect(
+      client.uploadAttachment(video(GLINK_INTAKE_MAX_VIDEO_BYTES + 1)),
+    ).rejects.toThrow("25 MiB");
+    await expect(
+      client.createReport({
+        title: "Bug",
+        content: "Details",
+        attachmentIds: Array(6).fill("a"),
+      }),
+    ).rejects.toThrow("limits");
+    expect(calls).toHaveLength(0);
+    expect(
+      (await client.uploadAttachment(video(GLINK_INTAKE_MAX_VIDEO_BYTES))).id,
+    ).toBe("file");
+  });
+
   it("caps files before requesting proof and spends separate proofs for upload and report", async () => {
     const { client, calls } = mockClient();
     await expect(
       client.uploadAttachment(
         new Blob([new Uint8Array(GLINK_INTAKE_MAX_BYTES + 1)]),
       ),
-    ).rejects.toThrow("5 MiB");
+    ).rejects.toThrow("10 MiB");
     await expect(
       client.uploadAttachment(new Blob(["x"], { type: "video/quicktime" })),
     ).rejects.toThrow("PNG");
@@ -459,4 +487,36 @@ describe("Intake v1", () => {
       details: { retryAfter: 60 },
     });
   });
+});
+
+it("reading one Intake thread keeps other replies and release counts across refresh", async () => {
+  const first = "2026-01-01T00:00:00Z";
+  const second = "2026-01-02T00:00:00Z";
+  const reports = ["a", "b"].map((id) => ({ id, lastOwnerReplyAt: second }));
+  const client = createIntakeAdapter({
+    intakeKey,
+    reporterTokenStorage: mockStorage(),
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/reports")) return json({ reports });
+      if (url.pathname.endsWith("/reports/a")) return json({ report: reports[0] });
+      const since = url.searchParams.get("since");
+      return json({
+        checkedAt: since ? second : first,
+        unreadChangelogs: since === first ? 3 : 0,
+        unreadReplies: since === first ? 2 : 0,
+      });
+    },
+  });
+  const store = createGlinkStore({ client });
+  await store.fetchStatus();
+  await store.fetchStatus();
+  await store.fetchRequests();
+  await store.openThread("a");
+  await store.markRequestRead("a");
+  await store.fetchStatus();
+  await store.fetchRequests();
+  expect(store.getSnapshot().status?.totalUnread).toBe(4);
+  expect(store.getSnapshot().requests.map((r) => r.unread)).toEqual([false, true]);
+  store.destroy();
 });

@@ -20,6 +20,7 @@ import {
   useGlinkRequests,
   useGlinkStatus,
   type GlinkReporterDefaults,
+  type GlinkFileOptions,
   type GlinkThemeMode,
 } from "./context.js";
 import { useDialogFocus } from "./focus.js";
@@ -37,12 +38,12 @@ import {
   CheckIcon,
   ExternalLinkIcon,
   MegaphoneIcon,
-  MessageSquareIcon,
   PlusIcon,
   XIcon,
 } from "./icons.js";
+import { RequestList } from "./RequestList.js";
 import { RelativeDate } from "./RelativeDate.js";
-import { cn, formatChangeTag, formatUnreadReason } from "./utils.js";
+import { cn, formatChangeTag } from "./utils.js";
 
 export type GlinkBellTab = "changelogs" | "requests";
 
@@ -73,7 +74,8 @@ export type GlinkUpdatesTriggerProps =
     ref: Ref<HTMLButtonElement>;
   };
 
-export interface GlinkNotificationBellProps extends GlinkReporterDefaults {
+export interface GlinkNotificationBellProps
+  extends GlinkReporterDefaults, GlinkFileOptions {
   requestsHelpText?: ReactNode;
   defaultOpen?: boolean;
   open?: boolean;
@@ -243,6 +245,8 @@ function GlinkUpdatesSurface({
   diagnosticsProvider,
   defaultIncludeDiagnostics,
   defaultReporterEmail,
+  prepareFile,
+  maxRawFileBytes,
   defaultReporterName,
   align = "right",
   theme: themeProp,
@@ -301,8 +305,6 @@ function GlinkUpdatesSurface({
     loading: requestsLoading,
     error: requestsError,
     refresh: refreshRequests,
-    markRead: markRequestRead,
-    markUnread: markRequestUnread,
   } = useGlinkRequests();
   const {
     glinkAccount,
@@ -1088,6 +1090,8 @@ function GlinkUpdatesSurface({
           </div>
         ) : selectedRequestId ? (
           <GlinkThreadView
+            prepareFile={prepareFile}
+            maxRawFileBytes={maxRawFileBytes}
             requestId={selectedRequestId}
             onBack={() => setSelectedRequestId(null)}
           />
@@ -1125,95 +1129,11 @@ function GlinkUpdatesSurface({
                   ` Use ${reportButtonLabel} to send your first one.`}
               </div>
             ) : (
-              <ul className="glink-request-list">
-                {requests.map((req) => (
-                  <li
-                    key={req.id}
-                    className={cn(
-                      "glink-request-row",
-                      req.unread && "glink-request-row-unread",
-                    )}
-                  >
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      className="glink-request-main"
-                      onClick={() => setSelectedRequestId(req.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedRequestId(req.id);
-                        }
-                      }}
-                    >
-                      <div className="glink-request-top">
-                        <span className="glink-request-title">{req.title}</span>
-                        {req.unread && (
-                          <span
-                            className="glink-unread-dot"
-                            aria-label={formatUnreadReason(req.unreadReason)}
-                          />
-                        )}
-                      </div>
-
-                      <div className="glink-request-meta">
-                        <span className="glink-status-badge">
-                          <span
-                            className="glink-status-dot"
-                            style={
-                              req.statusColor
-                                ? { backgroundColor: req.statusColor }
-                                : undefined
-                            }
-                          />
-                          {req.statusLabel}
-                        </span>
-
-                        {req.category && (
-                          <span className="glink-pill glink-pill-muted">
-                            {req.category.name}
-                          </span>
-                        )}
-
-                        {req.commentCount > 0 && (
-                          <span className="glink-meta-inline">
-                            <MessageSquareIcon size={11} />
-                            {req.commentCount}
-                          </span>
-                        )}
-
-                        <RelativeDate
-                          className="glink-date"
-                          iso={req.updatedAt}
-                        />
-                      </div>
-                    </div>
-
-                    {!intake && (
-                      <button
-                        type="button"
-                        className="glink-icon-btn glink-request-read-btn"
-                        title={req.unread ? "Mark read" : "Mark unread"}
-                        aria-label={
-                          req.unread
-                            ? `Mark ${req.title} read`
-                            : `Mark ${req.title} unread`
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (req.unread) {
-                            void markRequestRead(req.id).catch(() => {});
-                          } else {
-                            void markRequestUnread(req.id).catch(() => {});
-                          }
-                        }}
-                      >
-                        <CheckIcon size={13} />
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <RequestList
+                requests={requests}
+                onSelect={setSelectedRequestId}
+                showReadButton={!intake}
+              />
             )}
             {intake && nextCursor && (
               <button
@@ -1432,6 +1352,8 @@ function GlinkUpdatesSurface({
         <GlinkReportDialog
           open={internalReportOpen}
           onOpenChange={setInternalReportOpen}
+          prepareFile={prepareFile}
+          maxRawFileBytes={maxRawFileBytes}
           collectMeta={collectMeta}
           diagnosticsProvider={diagnosticsProvider}
           defaultIncludeDiagnostics={defaultIncludeDiagnostics}

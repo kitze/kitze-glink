@@ -1,12 +1,20 @@
 import {
+  GLINK_INTAKE_MAX_FILES,
+  GLINK_INTAKE_MAX_IMAGE_BYTES,
+  GLINK_INTAKE_MAX_VIDEO_BYTES,
+  GLINK_INTAKE_UPLOAD_TYPES,
   GlinkStore,
   createGlinkIntakeClient,
   intakeChannel,
   sanitizeIntakeMeta,
   validateIntakeFile
-} from "./chunk-3DXEXL6R.js";
+} from "./chunk-UCLSWF56.js";
 import {
   GLINK_ALLOWED_UPLOAD_TYPES,
+  GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
+  GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES,
+  GLINK_MAX_IMAGE_BYTES,
+  GLINK_MAX_VIDEO_BYTES,
   GlinkApiError,
   applyGlinkEmbedPrefill,
   buildGlinkEmbedUrl,
@@ -15,8 +23,9 @@ import {
   isGlinkImageMime,
   isGlinkRequestFormKind,
   isGlinkVideoMime,
-  isSafeMediaOrLinkUrl
-} from "./chunk-QKUN5YQ7.js";
+  isSafeMediaOrLinkUrl,
+  validateGlinkUploadFile
+} from "./chunk-X7BO7Q6X.js";
 
 // src/react/context.tsx
 import {
@@ -87,6 +96,16 @@ function createIntakeAdapter(options) {
   let repliesCheckedAt;
   let unreadCount = 0;
   let replies = 0;
+  const openedReplies = /* @__PURE__ */ new Map();
+  const readReplies = /* @__PURE__ */ new Map();
+  function reportItem(report) {
+    const seen = readReplies.get(report.id);
+    if (seen && report.lastOwnerReplyAt && Date.parse(report.lastOwnerReplyAt) > Date.parse(seen)) {
+      readReplies.delete(report.id);
+      replies++;
+    }
+    return request(report, readReplies.get(report.id) ?? read("replies"));
+  }
   function read(key) {
     try {
       return localStorage.getItem(prefix + key) ?? memory.get(key);
@@ -168,7 +187,10 @@ function createIntakeAdapter(options) {
         intake.getStatus({ channel, app, since, signal }),
         replySince && replySince !== since ? intake.getStatus({ channel, app, since: replySince, signal }) : void 0
       ]);
-      const unreadReplies = (inbox ?? news).unreadReplies ?? 0;
+      const unreadReplies = Math.max(
+        0,
+        ((inbox ?? news).unreadReplies ?? 0) - readReplies.size
+      );
       if (sequence === statusSequence && !signal?.aborted) {
         repliesCheckedAt = (inbox ?? news).checkedAt;
         checkedAt = news.checkedAt;
@@ -205,6 +227,8 @@ function createIntakeAdapter(options) {
     },
     markRepliesRead() {
       if (repliesCheckedAt) save("replies", repliesCheckedAt);
+      openedReplies.clear();
+      readReplies.clear();
       replies = 0;
     },
     async getRequests({ signal, status, cursor } = {}) {
@@ -214,13 +238,16 @@ function createIntakeAdapter(options) {
       });
       const requests = reports.filter(
         (r) => !status || status === "all" || r.closed === (status === "closed")
-      ).map((r) => request(r, read("replies")));
+      ).map(reportItem);
       return { requests, nextCursor, unreadCount: replies };
     },
     async getRequest(id, opts) {
       const { report } = await intake.getReport(id, opts?.signal);
+      const item = reportItem(report);
+      if (!opts?.signal?.aborted && item.unread && report.lastOwnerReplyAt)
+        openedReplies.set(id, report.lastOwnerReplyAt);
       return {
-        ...request(report, read("replies")),
+        ...item,
         locked: report.locked,
         content: report.content ?? "",
         images: report.attachments ?? [],
@@ -268,7 +295,22 @@ function createIntakeAdapter(options) {
     },
     markChangelogsSeen: async () => ({ ok: true, count: 0 }),
     markChangelogsUnread: unsupported,
-    markRequestRead: unsupported,
+    async markRequestRead(id) {
+      const timestamp2 = openedReplies.get(id);
+      if (timestamp2) {
+        openedReplies.delete(id);
+        readReplies.set(id, timestamp2);
+        replies = Math.max(0, replies - 1);
+        if (!replies && repliesCheckedAt) {
+          const cursor = Date.parse(repliesCheckedAt);
+          save("replies", repliesCheckedAt);
+          for (const [reportId, seen] of readReplies) {
+            if (Date.parse(seen) <= cursor) readReplies.delete(reportId);
+          }
+        }
+      }
+      return { ok: true };
+    },
     markRequestUnread: unsupported,
     closeRequest: unsupported,
     reopenRequest: unsupported,
@@ -284,12 +326,131 @@ function createIntakeAdapter(options) {
   };
 }
 
+// src/react/image-compress.ts
+var EDGES = [3072, 2048, 1600, 1280];
+var QUALITIES = [0.85, 0.72, 0.55];
+function compressImage(file, context) {
+  if (file.type === "image/gif" && file.size <= context.maxBytes || typeof document === "undefined" || typeof createImageBitmap !== "function")
+    return file;
+  return encodeImage(file, context);
+}
+async function encodeImage(file, { signal, maxBytes, onProgress }) {
+  const canvas = document.createElement("canvas");
+  let bitmap;
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx || !canvas.toBlob) return file;
+    bitmap = await createImageBitmap(file);
+    const longest = Math.max(bitmap.width, bitmap.height);
+    const png = file.type === "image/png";
+    const encode = (type, quality) => new Promise(
+      (resolve) => canvas.toBlob(resolve, type, quality)
+    );
+    let previous = 0;
+    for (const [index, edge] of EDGES.entries()) {
+      signal.throwIfAborted();
+      const scale = Math.min(1, edge / longest);
+      if (scale === previous) continue;
+      previous = scale;
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      onProgress((index + 0.5) / EDGES.length);
+      if (png) {
+        const blob = await encode("image/png");
+        if (blob?.size && blob.size <= maxBytes)
+          return new File([blob], file.name, { type: blob.type });
+      }
+      for (const quality of QUALITIES) {
+        for (const type of ["image/webp", "image/jpeg"]) {
+          signal.throwIfAborted();
+          const blob = await encode(type, quality);
+          if (!blob?.size || blob.type !== type || blob.size > maxBytes)
+            continue;
+          const name = file.name.replace(/\.[^.]*$/, "") + (type === "image/webp" ? ".webp" : ".jpg");
+          return new File([blob], name, { type });
+        }
+      }
+    }
+  } catch {
+    signal.throwIfAborted();
+  } finally {
+    bitmap?.close?.();
+    canvas.width = canvas.height = 0;
+  }
+  return file;
+}
+
+// src/react/composer.ts
+var GLINK_PREPARE_FILE_EXTRA_ACCEPT = [
+  "video/quicktime",
+  ".mov",
+  ".m4v",
+  ".mkv",
+  "image/heic",
+  ".heic",
+  "image/heif",
+  ".heif",
+  "image/tiff",
+  ".tif",
+  ".tiff",
+  "image/bmp",
+  ".bmp"
+];
+function mediaLimits(intake) {
+  return intake ? {
+    image: GLINK_INTAKE_MAX_IMAGE_BYTES,
+    video: GLINK_INTAKE_MAX_VIDEO_BYTES,
+    allowedMimeTypes: GLINK_INTAKE_UPLOAD_TYPES
+  } : {
+    image: GLINK_MAX_IMAGE_BYTES,
+    video: GLINK_MAX_VIDEO_BYTES,
+    allowedMimeTypes: GLINK_ALLOWED_UPLOAD_TYPES
+  };
+}
+function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signal, progress) {
+  const video = file.type.startsWith("video/") || /\.(mov|m4v|mkv|mp4|webm|avi|mpg|mpeg|3gp)$/i.test(file.name);
+  const image = file.type.startsWith("image/") || /\.(heic|heif|tiff?|bmp|png|jpe?g|gif|webp|avif)$/i.test(file.name);
+  const rawMax = video ? maxRawFileBytes?.video ?? (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : 250 * 1024 ** 2) : maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES;
+  if (file.size > rawMax) {
+    const limit = rawMax < 1024 ** 2 ? `${rawMax} bytes` : `${rawMax / 1024 ** 2} MiB`;
+    throw new Error(`Choose a file up to ${limit} before compression.`);
+  }
+  const limits = mediaLimits(intake);
+  const context = {
+    signal,
+    maxBytes: video ? limits.video : limits.image,
+    allowedMimeTypes: limits.allowedMimeTypes,
+    intake,
+    onProgress: (value) => {
+      if (!signal.aborted) progress(Math.min(1, Math.max(0, value || 0)));
+    }
+  };
+  const result = prepareFile ? prepareFile(file, context) : image && !video ? compressImage(file, context) : file;
+  function validate(output) {
+    signal.throwIfAborted();
+    if (intake) validateIntakeFile(output);
+    else validateGlinkUploadFile(output);
+    if (output.size > context.maxBytes)
+      throw new Error(
+        `File exceeds ${context.maxBytes / 1024 ** 2} MiB limit.`
+      );
+    return output;
+  }
+  return result instanceof File ? validate(result) : Promise.resolve(result).then(validate);
+}
+function cancelled(error, signal) {
+  return signal.aborted || typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
+}
+
 // src/react/context.tsx
 import { jsx } from "react/jsx-runtime";
 var GlinkContext = createContext(null);
 var pendingDestroyStores = /* @__PURE__ */ new WeakSet();
 function GlinkProvider({
   intakeKey,
+  prepareFile,
+  maxRawFileBytes,
   defaultReporterEmail,
   defaultReporterName,
   baseOrigin,
@@ -418,12 +579,16 @@ function GlinkProvider({
       store,
       theme,
       autoFetch,
+      prepareFile,
+      maxRawFileBytes,
       ...direct && { defaultReporterEmail, defaultReporterName }
     }),
     [
       store,
       theme,
       autoFetch,
+      prepareFile,
+      maxRawFileBytes,
       direct,
       defaultReporterEmail,
       defaultReporterName
@@ -570,7 +735,10 @@ function useGlinkThread(id) {
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    void store.openThread(id, { signal: controller.signal }).catch(() => {
+    void store.openThread(id, { signal: controller.signal }).then((thread2) => {
+      if (!controller.signal.aborted && thread2.unread)
+        return store.markRequestRead(id);
+    }).catch(() => {
     });
     return () => {
       controller.abort();
@@ -617,236 +785,235 @@ function useGlinkThread(id) {
     markUnread
   };
 }
-var DEFAULT_UPLOAD_CONCURRENCY = 3;
 function useGlinkUpload(options) {
-  const { store } = useGlink();
-  const maxConcurrent = Math.max(
-    1,
-    Math.floor(options?.maxConcurrent ?? DEFAULT_UPLOAD_CONCURRENCY)
+  return useUploadQueue(options, false);
+}
+function useComposerUploads(options) {
+  return useUploadQueue(options, true);
+}
+function useUploadQueue(options = {}, composer) {
+  const { store, prepareFile, maxRawFileBytes } = useGlinkContext();
+  const prepare = options.prepareFile ?? prepareFile;
+  const rawLimits = useMemo(
+    () => ({ ...maxRawFileBytes, ...options.maxRawFileBytes }),
+    [maxRawFileBytes, options.maxRawFileBytes]
   );
+  const intake = store.client.intake;
+  const stagedIntake = composer ? intake : void 0;
+  const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 3));
+  const tasks = useRef(/* @__PURE__ */ new Map());
+  const sequence = useRef(0);
+  const active = useRef(0);
   const [uploads, setUploads] = useState([]);
-  const previewUrlsRef = useRef(/* @__PURE__ */ new Set());
-  const activeUploadIdsRef = useRef(/* @__PURE__ */ new Set());
-  const abortControllersRef = useRef(/* @__PURE__ */ new Map());
-  const inFlightCountRef = useRef(0);
-  const pendingQueueRef = useRef([]);
-  const uploadSeqRef = useRef(0);
-  const pumpQueue = useCallback(() => {
-    while (inFlightCountRef.current < maxConcurrent && pendingQueueRef.current.length > 0) {
-      const next = pendingQueueRef.current.shift();
-      if (!activeUploadIdsRef.current.has(next.localId)) {
-        next.cancel();
-        continue;
-      }
-      inFlightCountRef.current++;
-      next.run();
+  const [selectionError, setSelectionError] = useState(null);
+  const [flushing, setFlushing] = useState(false);
+  const sync = useCallback(() => {
+    setUploads(Array.from(tasks.current.values(), (task) => task.item));
+  }, []);
+  const update = useCallback(
+    (task, patch) => {
+      if (task.controller.signal.aborted) return;
+      task.item = { ...task.item, ...patch };
+      sync();
+    },
+    [sync]
+  );
+  const pump = useCallback(() => {
+    for (const task of tasks.current.values()) {
+      if (active.current >= maxConcurrent) return;
+      if (!task.start) continue;
+      const start = task.start;
+      delete task.start;
+      start();
     }
   }, [maxConcurrent]);
-  useEffect(() => {
-    return () => {
-      activeUploadIdsRef.current.clear();
-      for (const task of pendingQueueRef.current) {
-        task.cancel();
-      }
-      pendingQueueRef.current = [];
-      for (const controller of abortControllersRef.current.values()) {
-        controller.abort();
-      }
-      abortControllersRef.current.clear();
-      for (const url of previewUrlsRef.current) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-        }
-      }
-      previewUrlsRef.current.clear();
-    };
+  const discard = useCallback((task) => {
+    tasks.current.delete(task.item.localId);
+    task.controller.abort();
+    if (task.item.previewUrl) URL.revokeObjectURL?.(task.item.previewUrl);
   }, []);
+  const reset = useCallback(() => {
+    for (const task of tasks.current.values()) discard(task);
+  }, [discard]);
+  useEffect(() => reset, [reset]);
+  const removeUpload = useCallback(
+    (id) => {
+      const task = tasks.current.get(id);
+      if (task) discard(task);
+      setSelectionError(null);
+      sync();
+      pump();
+    },
+    [discard, sync, pump]
+  );
+  const clearUploads = useCallback(() => {
+    reset();
+    setSelectionError(null);
+    setFlushing(false);
+    sync();
+  }, [reset, sync]);
   const uploadFiles = useCallback(
     async (files, emailProof) => {
       const list = Array.from(files);
-      if (list.length === 0) return [];
+      if (stagedIntake && tasks.current.size + list.length > GLINK_INTAKE_MAX_FILES) {
+        setSelectionError(`Choose up to ${GLINK_INTAKE_MAX_FILES} files.`);
+        return [];
+      }
+      setSelectionError(null);
       const proof = emailProof ?? store.getValidEmailProof() ?? void 0;
-      const entries = list.map((file) => {
-        const localId = `up-${Date.now()}-${++uploadSeqRef.current}-${Math.random().toString(36).slice(2, 6)}`;
-        activeUploadIdsRef.current.add(localId);
-        return { localId, file };
+      const batch = list.map((file) => {
+        const localId = `up-${++sequence.current}`;
+        const task = {
+          controller: new AbortController(),
+          item: {
+            localId,
+            fileName: file.name || "attachment",
+            fileType: file.type,
+            fileSize: file.size,
+            previewUrl: null,
+            status: "preparing",
+            progress: 0
+          }
+        };
+        tasks.current.set(localId, task);
+        return { file, task };
       });
-      setUploads((prev) => [
-        ...prev,
-        ...entries.map(({ localId, file }) => ({
-          localId,
-          fileName: file.name || "attachment",
-          fileType: file.type,
-          fileSize: file.size,
-          previewUrl: null,
-          status: "queued",
-          progress: 0
-        }))
-      ]);
-      const promises = entries.map(
-        ({ localId, file }) => new Promise((resolve) => {
-          const finishNull = () => resolve(null);
-          const run = () => {
-            if (!activeUploadIdsRef.current.has(localId)) {
-              inFlightCountRef.current = Math.max(
-                0,
-                inFlightCountRef.current - 1
-              );
-              resolve(null);
-              pumpQueue();
+      sync();
+      const results = await Promise.all(
+        batch.map(async ({ file, task }) => {
+          const { signal } = task.controller;
+          const fail = (err, fallback) => {
+            if (signal.aborted) return;
+            if (cancelled(err, signal)) {
+              removeUpload(task.item.localId);
               return;
             }
-            let previewUrl = null;
-            if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function" && isGlinkImageMime(file.type)) {
-              previewUrl = URL.createObjectURL(file);
-              previewUrlsRef.current.add(previewUrl);
-            }
-            const controller = new AbortController();
-            abortControllersRef.current.set(localId, controller);
-            setUploads(
-              (prev) => prev.map(
-                (item) => item.localId === localId ? { ...item, status: "uploading", previewUrl } : item
-              )
-            );
-            void store.client.uploadFile(file, {
-              emailProof: proof,
-              signal: controller.signal,
-              onProgress: (progress) => {
-                if (!activeUploadIdsRef.current.has(localId)) return;
-                setUploads(
-                  (prev) => prev.map(
-                    (item) => item.localId === localId ? item.progress === progress ? item : { ...item, progress } : item
-                  )
-                );
-              }
-            }).then((uploaded) => {
-              if (!activeUploadIdsRef.current.has(localId)) {
-                resolve(null);
-                return;
-              }
-              setUploads(
-                (prev) => prev.map(
-                  (item) => item.localId === localId ? {
-                    ...item,
-                    status: "ready",
-                    progress: 1,
-                    imageId: uploaded.imageId,
-                    publicUrl: uploaded.publicUrl
-                  } : item
-                )
-              );
-              resolve(uploaded);
-            }).catch((err) => {
-              if (!activeUploadIdsRef.current.has(localId)) {
-                resolve(null);
-                return;
-              }
-              const message = err instanceof Error ? err.message : "Upload failed.";
-              setUploads(
-                (prev) => prev.map(
-                  (item) => item.localId === localId ? {
-                    ...item,
-                    status: "error",
-                    error: message
-                  } : item
-                )
-              );
-              resolve(null);
-            }).finally(() => {
-              abortControllersRef.current.delete(localId);
-              inFlightCountRef.current = Math.max(
-                0,
-                inFlightCountRef.current - 1
-              );
-              pumpQueue();
+            update(task, {
+              status: "error",
+              error: err instanceof Error && err.message ? err.message : fallback
             });
           };
-          pendingQueueRef.current.push({
-            localId,
-            run,
-            cancel: finishNull
+          let output;
+          try {
+            const result = prepareAttachment(
+              file,
+              { prepareFile: prepare, maxRawFileBytes: rawLimits },
+              Boolean(intake),
+              signal,
+              (progress) => {
+                if (task.item.status === "preparing")
+                  update(task, { progress });
+              }
+            );
+            output = result instanceof File ? result : await result;
+            if (signal.aborted) return null;
+            const previewUrl = isGlinkImageMime(output.type) ? URL.createObjectURL?.(output) ?? null : null;
+            update(task, {
+              fileName: output.name,
+              fileSize: output.size,
+              fileType: output.type,
+              previewUrl,
+              status: stagedIntake ? "ready" : "queued",
+              progress: stagedIntake ? 1 : 0
+            });
+          } catch (err) {
+            fail(err, "Could not prepare file.");
+            return null;
+          }
+          if (stagedIntake) {
+            task.staged = output;
+            return null;
+          }
+          return new Promise((resolve) => {
+            signal.addEventListener("abort", () => resolve(null), {
+              once: true
+            });
+            task.start = async () => {
+              active.current++;
+              update(task, { status: "uploading" });
+              try {
+                const uploaded = await store.client.uploadFile(output, {
+                  emailProof: proof,
+                  signal,
+                  onProgress: (progress) => update(task, { progress })
+                });
+                update(task, {
+                  status: "uploaded",
+                  progress: 1,
+                  imageId: uploaded.imageId,
+                  publicUrl: uploaded.publicUrl
+                });
+                resolve(uploaded);
+              } catch (err) {
+                fail(err, "Upload failed.");
+                resolve(null);
+              } finally {
+                active.current--;
+                pump();
+              }
+            };
+            pump();
           });
         })
       );
-      pumpQueue();
-      const results = await Promise.all(promises);
-      return results.filter((r) => r !== null);
+      return results.filter((item) => item !== null);
     },
-    [store, pumpQueue]
+    [
+      stagedIntake,
+      intake,
+      prepare,
+      rawLimits,
+      store,
+      sync,
+      update,
+      removeUpload,
+      pump
+    ]
   );
-  const removeUpload = useCallback(
-    (localId) => {
-      activeUploadIdsRef.current.delete(localId);
-      const controller = abortControllersRef.current.get(localId);
-      if (controller) {
-        abortControllersRef.current.delete(localId);
-        controller.abort();
-      }
-      const nextQueue = [];
-      for (const task of pendingQueueRef.current) {
-        if (task.localId === localId) {
-          task.cancel();
-        } else {
-          nextQueue.push(task);
-        }
-      }
-      pendingQueueRef.current = nextQueue;
-      setUploads((prev) => {
-        const target = prev.find((item) => item.localId === localId);
-        if (target?.previewUrl && previewUrlsRef.current.has(target.previewUrl)) {
+  const readyImageIds = uploads.flatMap(
+    (item) => item.imageId ? [item.imageId] : []
+  );
+  async function flush() {
+    if (!stagedIntake) return readyImageIds;
+    const ids = [];
+    setFlushing(true);
+    try {
+      for (const task of tasks.current.values()) {
+        if (!task.staged) continue;
+        if (!task.item.imageId) {
+          const { signal } = task.controller;
+          update(task, { status: "uploading", progress: 0 });
           try {
-            URL.revokeObjectURL(target.previewUrl);
-          } catch {
+            const { id } = await stagedIntake.uploadAttachment(task.staged, signal);
+            signal.throwIfAborted();
+            update(task, { status: "uploaded", progress: 1, imageId: id });
+          } catch (error2) {
+            update(task, { status: "ready", progress: 1 });
+            throw error2;
           }
-          previewUrlsRef.current.delete(target.previewUrl);
         }
-        return prev.filter((item) => item.localId !== localId);
-      });
-      pumpQueue();
-    },
-    [pumpQueue]
-  );
-  const clearUploads = useCallback(() => {
-    activeUploadIdsRef.current.clear();
-    for (const task of pendingQueueRef.current) {
-      task.cancel();
-    }
-    pendingQueueRef.current = [];
-    for (const controller of abortControllersRef.current.values()) {
-      controller.abort();
-    }
-    abortControllersRef.current.clear();
-    for (const url of previewUrlsRef.current) {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
+        ids.push(task.item.imageId);
       }
+      return ids;
+    } finally {
+      setFlushing(false);
     }
-    previewUrlsRef.current.clear();
-    setUploads([]);
-  }, []);
-  const uploading = uploads.some(
-    (u) => u.status === "queued" || u.status === "uploading"
+  }
+  const uploading = flushing || uploads.some(
+    (item) => item.status === "preparing" || item.status === "queued" || item.status === "uploading"
   );
-  const error = useMemo(() => {
-    for (let i = uploads.length - 1; i >= 0; i--) {
-      const item = uploads[i];
-      if (item && item.status === "error" && item.error) {
-        return item.error;
-      }
-    }
-    return null;
-  }, [uploads]);
-  const readyImageIds = uploads.filter((u) => u.status === "ready" && u.imageId).map((u) => u.imageId);
+  const error = selectionError ?? (composer ? null : uploads.slice().reverse().find((item) => item.error)?.error ?? null);
   return {
     uploads,
     uploading,
+    flushing,
     readyImageIds,
     error,
     uploadFiles,
     removeUpload,
-    clearUploads
+    clearUploads,
+    flush,
+    prepareFile: prepare
   };
 }
 function useGlinkAccount() {
@@ -918,11 +1085,11 @@ function useGlinkAccount() {
 
 // src/react/GlinkNotificationBell.tsx
 import {
-  useCallback as useCallback3,
-  useEffect as useEffect9,
+  useCallback as useCallback2,
+  useEffect as useEffect8,
   useLayoutEffect,
-  useRef as useRef8,
-  useState as useState9
+  useRef as useRef7,
+  useState as useState8
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -1002,7 +1169,7 @@ function useDialogFocus(open, containerRef, options = {}) {
         }
       }
       if (!didInitialFocusRef.current) {
-        const timer = setTimeout(() => {
+        const focusInitial = () => {
           const container = containerRef.current;
           if (!container) return;
           didInitialFocusRef.current = true;
@@ -1020,7 +1187,12 @@ function useDialogFocus(open, containerRef, options = {}) {
           } else {
             container.focus();
           }
-        }, 0);
+        };
+        if (initialFocusRef?.current) {
+          focusInitial();
+          return;
+        }
+        const timer = setTimeout(focusInitial, 0);
         return () => clearTimeout(timer);
       }
       return;
@@ -1469,7 +1641,7 @@ function GlinkClaimModalContent({
     };
   }, []);
   useEffect4(() => {
-    let cancelled = false;
+    let cancelled2 = false;
     setError(null);
     setResult(null);
     setPreview(null);
@@ -1487,12 +1659,12 @@ function GlinkClaimModalContent({
     setDismissedIds(/* @__PURE__ */ new Set());
     setHandoffLoading(true);
     void startClaimHandoffRef.current().then((activeHandoff) => {
-      if (cancelled) return;
+      if (cancelled2) return;
       setHandoff(activeHandoff);
       setSelectedIds(new Set(activeHandoff.requests.map((r) => r.id)));
       setDismissedIds(/* @__PURE__ */ new Set());
     }).catch((err) => {
-      if (cancelled) return;
+      if (cancelled2) return;
       if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
         setError(err.message);
       } else {
@@ -1501,10 +1673,10 @@ function GlinkClaimModalContent({
         );
       }
     }).finally(() => {
-      if (!cancelled) setHandoffLoading(false);
+      if (!cancelled2) setHandoffLoading(false);
     });
     return () => {
-      cancelled = true;
+      cancelled2 = true;
     };
   }, [initialHandoff]);
   useEffect4(() => {
@@ -1524,19 +1696,19 @@ function GlinkClaimModalContent({
       return;
     }
     previewedKeyRef.current = key;
-    let cancelled = false;
+    let cancelled2 = false;
     setPreviewLoading(true);
     setPreview(null);
     setPreviewKey(null);
     setError(null);
     void previewClaimRef.current(handoff.handoffToken).then((prev) => {
-      if (cancelled) return;
+      if (cancelled2) return;
       setPreview(prev);
       setPreviewKey(key);
       setSelectedIds(new Set(prev.requests.map((r) => r.id)));
       setDismissedIds(/* @__PURE__ */ new Set());
     }).catch((err) => {
-      if (cancelled) return;
+      if (cancelled2) return;
       setPreview(null);
       setPreviewKey(null);
       if (err instanceof GlinkApiError && err.code === "EMAIL_MISMATCH") {
@@ -1547,10 +1719,10 @@ function GlinkClaimModalContent({
         );
       }
     }).finally(() => {
-      if (!cancelled) setPreviewLoading(false);
+      if (!cancelled2) setPreviewLoading(false);
     });
     return () => {
-      cancelled = true;
+      cancelled2 = true;
     };
   }, [glinkAccount?.id, handoff]);
   useEffect4(() => {
@@ -2012,101 +2184,15 @@ function GlinkDesktopAuthPanel({
 
 // src/react/GlinkReportDialog.tsx
 import {
-  useEffect as useEffect7,
+  useEffect as useEffect6,
   useMemo as useMemo2,
-  useRef as useRef6,
-  useState as useState7
+  useRef as useRef5,
+  useState as useState6
 } from "react";
 
-// src/react/composer.ts
-import { useCallback as useCallback2, useEffect as useEffect6, useRef as useRef4, useState as useState5 } from "react";
-function useComposerUploads() {
-  const {
-    client: { intake }
-  } = useGlink();
-  const legacy = useGlinkUpload();
-  const files = useRef4(
-    /* @__PURE__ */ new Map()
-  );
-  const [uploads, setUploads] = useState5([]);
-  const [uploading, setUploading] = useState5(false);
-  const [error, setError] = useState5(null);
-  const controller = useRef4(null);
-  const reset = useCallback2(() => {
-    controller.current?.abort();
-    for (const { previewUrl } of files.current.values())
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    files.current.clear();
-  }, []);
-  useEffect6(() => reset, [reset]);
-  if (!intake) return { ...legacy, flush: async () => legacy.readyImageIds };
-  return {
-    uploads,
-    uploading,
-    error,
-    uploadFiles(list) {
-      setError(null);
-      const selected = Array.from(list);
-      try {
-        if (files.current.size + selected.length > 5)
-          throw new Error("Choose up to 5 files.");
-        selected.forEach(validateIntakeFile);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Invalid file.");
-        return;
-      }
-      const items = selected.map((file) => {
-        const localId = crypto.randomUUID();
-        const previewUrl = isGlinkImageMime(file.type) ? URL.createObjectURL?.(file) ?? null : null;
-        files.current.set(localId, { file, previewUrl });
-        return {
-          localId,
-          fileName: file.name,
-          fileType: file.type,
-          fileSize: file.size,
-          status: "ready",
-          progress: 1,
-          previewUrl
-        };
-      });
-      setUploads((prev) => [...prev, ...items]);
-    },
-    removeUpload(id) {
-      const url = files.current.get(id)?.previewUrl;
-      if (url) URL.revokeObjectURL(url);
-      files.current.delete(id);
-      setUploads((prev) => prev.filter((item) => item.localId !== id));
-      setError(null);
-    },
-    clearUploads() {
-      reset();
-      setUploads([]);
-      setError(null);
-    },
-    async flush() {
-      const ids = [];
-      if (!files.current.size) return ids;
-      const abort = new AbortController();
-      controller.current = abort;
-      setUploading(true);
-      try {
-        for (const item of files.current.values()) {
-          item.imageId ??= (await intake.uploadAttachment(item.file, abort.signal)).id;
-          abort.signal.throwIfAborted();
-          ids.push(item.imageId);
-        }
-        return ids;
-      } finally {
-        if (controller.current === abort) setUploading(false);
-      }
-    }
-  };
-}
-
 // src/react/GlinkAttachmentPicker.tsx
-import { useRef as useRef5, useState as useState6 } from "react";
+import { useRef as useRef4, useState as useState5 } from "react";
 import { jsx as jsx7, jsxs as jsxs5 } from "react/jsx-runtime";
-var ACCEPT_ATTR = GLINK_ALLOWED_UPLOAD_TYPES.join(",");
 function GlinkAttachmentPicker({
   uploads,
   onAddFiles,
@@ -2114,10 +2200,15 @@ function GlinkAttachmentPicker({
   disabled = false,
   compact = false,
   intake = false,
+  prepareFile,
   className
 }) {
-  const inputRef = useRef5(null);
-  const [dragging, setDragging] = useState6(false);
+  const limits = mediaLimits(intake);
+  const accept = new Set(limits.allowedMimeTypes);
+  if (prepareFile)
+    GLINK_PREPARE_FILE_EXTRA_ACCEPT.forEach((type) => accept.add(type));
+  const inputRef = useRef4(null);
+  const [dragging, setDragging] = useState5(false);
   const handleInputChange = (e) => {
     if (disabled) {
       e.target.value = "";
@@ -2151,7 +2242,7 @@ function GlinkAttachmentPicker({
         ref: inputRef,
         type: "file",
         multiple: true,
-        accept: intake ? ACCEPT_ATTR.replace(",video/quicktime", "") : ACCEPT_ATTR,
+        accept: [...accept].join(","),
         onChange: handleInputChange,
         disabled,
         className: "glink-sr-only",
@@ -2192,7 +2283,10 @@ function GlinkAttachmentPicker({
         children: [
           /* @__PURE__ */ jsx7(PaperclipIcon, { size: 14 }),
           /* @__PURE__ */ jsx7("span", { children: "Drop or paste image / video" }),
-          /* @__PURE__ */ jsx7("span", { className: "glink-dropzone-meta", children: intake ? "5 files \xB7 5 MiB each" : "10 MB img \xB7 100 MB vid" })
+          /* @__PURE__ */ jsxs5("span", { className: "glink-dropzone-meta", children: [
+            intake && `${GLINK_INTAKE_MAX_FILES} files \xB7 `,
+            `${limits.image / 1024 ** 2} MiB img / ${limits.video / 1024 ** 2} MiB vid`
+          ] })
         ]
       }
     ),
@@ -2211,23 +2305,26 @@ function GlinkAttachmentPicker({
             /* @__PURE__ */ jsx7("div", { className: "glink-upload-thumb", children: isImage && src ? /* @__PURE__ */ jsx7("img", { src, alt: item.fileName }) : isVideo ? /* @__PURE__ */ jsx7(VideoIcon, { size: 14 }) : /* @__PURE__ */ jsx7(PaperclipIcon, { size: 14 }) }),
             /* @__PURE__ */ jsxs5("div", { className: "glink-upload-info", children: [
               /* @__PURE__ */ jsx7("span", { className: "glink-upload-name", title: item.fileName, children: item.fileName }),
-              (item.status === "uploading" || item.status === "queued") && /* @__PURE__ */ jsx7(
+              item.status === "preparing" && /* @__PURE__ */ jsx7("span", { children: "Compressing..." }),
+              (item.status === "preparing" || item.status === "uploading" || item.status === "queued") && /* @__PURE__ */ jsx7(
                 "div",
                 {
                   className: "glink-progress-track",
-                  "aria-label": item.status === "queued" ? "Queued" : "Uploading",
+                  role: "progressbar",
+                  "aria-valuenow": Math.round(item.progress * 100),
+                  "aria-label": item.status === "preparing" ? "Compressing" : item.status === "queued" ? "Queued" : "Uploading",
                   children: /* @__PURE__ */ jsx7(
                     "div",
                     {
                       className: "glink-progress-fill",
                       style: {
-                        width: item.status === "queued" ? "8%" : `${Math.max(12, Math.round(item.progress * 100))}%`
+                        width: item.status === "queued" ? "8%" : `${Math.round(item.progress * 100)}%`
                       }
                     }
                   )
                 }
               ),
-              item.status === "error" && item.error && /* @__PURE__ */ jsx7("span", { className: "glink-upload-error", children: item.error })
+              item.status === "error" && item.error && /* @__PURE__ */ jsx7("span", { role: "alert", className: "glink-upload-error", children: item.error })
             ] }),
             /* @__PURE__ */ jsx7(
               "button",
@@ -2353,8 +2450,8 @@ function IntakeContactFields({
   defaultReporterName,
   disabled
 }) {
-  const [editedEmail, setEditedEmail] = useState7();
-  const [editedName, setEditedName] = useState7();
+  const [editedEmail, setEditedEmail] = useState6();
+  const [editedName, setEditedName] = useState6();
   const email = editedEmail ?? defaultReporterEmail?.replace(/[\r\n]/g, " ") ?? "";
   const name = normalizeReporterName(editedName ?? defaultReporterName ?? "");
   return /* @__PURE__ */ jsxs6(Fragment3, { children: [
@@ -2400,6 +2497,8 @@ function GlinkReportDialog({
   defaultIncludeDiagnostics = false,
   defaultReporterEmail,
   defaultReporterName,
+  prepareFile,
+  maxRawFileBytes,
   onSubmitted,
   theme: themeProp,
   className
@@ -2414,10 +2513,10 @@ function GlinkReportDialog({
     defaultReporterEmail: defaultReporterEmail ?? defaults.defaultReporterEmail,
     defaultReporterName: defaultReporterName ?? defaults.defaultReporterName
   };
-  const [submitted, setSubmitted] = useState7(null);
-  const [directCategories, setDirectCategories] = useState7([]);
+  const [submitted, setSubmitted] = useState6(null);
+  const [directCategories, setDirectCategories] = useState6([]);
   const maxContent = intake ? 1e4 : MAX_CONTENT_LENGTH;
-  useEffect7(() => {
+  useEffect6(() => {
     if (!open || !intake) return;
     const controller = new AbortController();
     void intake.getCategories(controller.signal).then(({ categories: categories2 }) => {
@@ -2451,47 +2550,51 @@ function GlinkReportDialog({
     error: uploadError,
     uploadFiles,
     removeUpload,
-    clearUploads
-  } = useComposerUploads();
+    clearUploads,
+    flushing,
+    prepareFile: effectivePrepareFile
+  } = useComposerUploads({ prepareFile, maxRawFileBytes });
   const resolvedTheme = themeProp ?? providerTheme;
   const categories = useMemo2(
     () => intake ? directCategories : status?.categories && status.categories.length > 0 ? status.categories : FALLBACK_CATEGORIES,
     [intake, status?.categories, directCategories]
   );
   const usingRealCategories = categories !== FALLBACK_CATEGORIES;
-  const [categoryId, setCategoryId] = useState7(
+  const [categoryId, setCategoryId] = useState6(
     () => resolveCategoryId(categories, defaultCategory)
   );
-  const [title, setTitle] = useState7("");
-  const [content, setContent] = useState7("");
-  const [includeDiagnostics, setIncludeDiagnostics] = useState7(
+  const [title, setTitle] = useState6("");
+  const [content, setContent] = useState6("");
+  const [includeDiagnostics, setIncludeDiagnostics] = useState6(
     defaultIncludeDiagnostics
   );
-  const [collectingDiagnostics, setCollectingDiagnostics] = useState7(false);
-  const [error, setError] = useState7(null);
-  const [challengeId, setChallengeId] = useState7(null);
-  const [otpCode, setOtpCode] = useState7("");
-  const [sendingCode, setSendingCode] = useState7(false);
-  const [verifyingCode, setVerifyingCode] = useState7(false);
-  const [resendCooldown, setResendCooldown] = useState7(0);
-  const [verifyError, setVerifyError] = useState7(null);
-  const dialogRef = useRef6(null);
-  const titleInputRef = useRef6(null);
-  const mountedRef = useRef6(true);
-  const wasOpenRef = useRef6(false);
-  const dialogGenRef = useRef6(0);
-  const prevCategoriesRef = useRef6(categories);
-  const categoriesRef = useRef6(categories);
-  const defaultCategoryRef = useRef6(defaultCategory);
-  const defaultIncludeDiagnosticsRef = useRef6(defaultIncludeDiagnostics);
-  const clearUploadsRef = useRef6(clearUploads);
-  const checkEmailProofExpiryRef = useRef6(checkEmailProofExpiry);
+  const [collectingDiagnostics, setCollectingDiagnostics] = useState6(false);
+  const [error, setError] = useState6(null);
+  const [challengeId, setChallengeId] = useState6(null);
+  const [otpCode, setOtpCode] = useState6("");
+  const [sendingCode, setSendingCode] = useState6(false);
+  const [verifyingCode, setVerifyingCode] = useState6(false);
+  const [resendCooldown, setResendCooldown] = useState6(0);
+  const [verifyError, setVerifyError] = useState6(null);
+  const dragDepth = useRef5(0);
+  const [dragging, setDragging] = useState6(false);
+  const dialogRef = useRef5(null);
+  const titleInputRef = useRef5(null);
+  const mountedRef = useRef5(true);
+  const wasOpenRef = useRef5(false);
+  const dialogGenRef = useRef5(0);
+  const prevCategoriesRef = useRef5(categories);
+  const categoriesRef = useRef5(categories);
+  const defaultCategoryRef = useRef5(defaultCategory);
+  const defaultIncludeDiagnosticsRef = useRef5(defaultIncludeDiagnostics);
+  const clearUploadsRef = useRef5(clearUploads);
+  const checkEmailProofExpiryRef = useRef5(checkEmailProofExpiry);
   categoriesRef.current = categories;
   defaultCategoryRef.current = defaultCategory;
   defaultIncludeDiagnosticsRef.current = defaultIncludeDiagnostics;
   clearUploadsRef.current = clearUploads;
   checkEmailProofExpiryRef.current = checkEmailProofExpiry;
-  useEffect7(() => {
+  useEffect6(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -2501,14 +2604,16 @@ function GlinkReportDialog({
   const showDesktopAuth = desktopMode && needsDesktopAuth;
   const needsVerification = !intake && !showDesktopAuth && Boolean(status && !emailVerified && !glinkAccount);
   const authBlocked = showDesktopAuth || needsVerification;
-  const busy = submitting || collectingDiagnostics || Boolean(intake && uploading);
+  const busy = submitting || collectingDiagnostics || flushing;
   useDialogFocus(open, dialogRef, {
     trapFocus: true,
     initialFocusRef: titleInputRef
   });
-  useEffect7(() => {
+  useEffect6(() => {
     if (!open) {
       if (wasOpenRef.current) {
+        dragDepth.current = 0;
+        setDragging(false);
         wasOpenRef.current = false;
         dialogGenRef.current++;
         clearUploadsRef.current();
@@ -2535,7 +2640,7 @@ function GlinkReportDialog({
       setVerifyError(null);
     }
   }, [open]);
-  useEffect7(() => {
+  useEffect6(() => {
     const prevCats = prevCategoriesRef.current;
     prevCategoriesRef.current = categories;
     if (!open) return;
@@ -2550,20 +2655,20 @@ function GlinkReportDialog({
       );
     });
   }, [open, categories, defaultCategory]);
-  useEffect7(() => {
+  useEffect6(() => {
     if (open && desktopMode && !status && !statusLoading && !statusError) {
       void refreshStatus().catch(() => {
       });
     }
   }, [open, desktopMode, status, statusLoading, statusError, refreshStatus]);
-  useEffect7(() => {
+  useEffect6(() => {
     if (resendCooldown <= 0) return;
     const timer = setInterval(() => {
       setResendCooldown((prev) => prev <= 1 ? 0 : prev - 1);
     }, 1e3);
     return () => clearInterval(timer);
   }, [resendCooldown]);
-  useEffect7(() => {
+  useEffect6(() => {
     if (!open) return;
     const onKeyDown = (e) => {
       if (e.key === "Escape") onOpenChange(false);
@@ -2613,8 +2718,10 @@ function GlinkReportDialog({
       }
     }
   };
+  const canAttach = !authBlocked && !busy && !submitted;
+  const hasFiles = (e) => e.dataTransfer.types?.includes("Files") || e.dataTransfer.files?.length || Array.from(e.dataTransfer.items ?? []).some((item) => item.kind === "file");
   const handlePaste = (e) => {
-    if (authBlocked || busy) return;
+    if (!canAttach) return;
     const pastedFiles = [];
     if (e.clipboardData?.items) {
       for (const item of Array.from(e.clipboardData.items)) {
@@ -2623,7 +2730,8 @@ function GlinkReportDialog({
           if (f) pastedFiles.push(f);
         }
       }
-    } else if (e.clipboardData?.files?.length) {
+    }
+    if (!pastedFiles.length && e.clipboardData?.files?.length) {
       pastedFiles.push(...Array.from(e.clipboardData.files));
     }
     if (pastedFiles.length > 0) {
@@ -2756,7 +2864,7 @@ function GlinkReportDialog({
       onClick: (e) => {
         if (e.target === e.currentTarget) onOpenChange(false);
       },
-      children: /* @__PURE__ */ jsx8(
+      children: /* @__PURE__ */ jsxs6(
         "div",
         {
           ref: dialogRef,
@@ -2765,220 +2873,245 @@ function GlinkReportDialog({
           role: "dialog",
           "aria-modal": "true",
           "aria-label": "New report",
-          children: submitted ? /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-body", role: "status", children: [
-            /* @__PURE__ */ jsx8("strong", { children: "Report sent" }),
-            /* @__PURE__ */ jsx8(ClaimLink, { id: submitted.id, initial: submitted }),
-            /* @__PURE__ */ jsx8(
-              "button",
-              {
-                type: "button",
-                autoFocus: true,
-                className: "glink-btn glink-btn-primary",
-                onClick: () => onOpenChange(false),
-                children: "Done"
-              }
-            )
-          ] }) : /* @__PURE__ */ jsxs6(Fragment3, { children: [
-            /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-header", children: [
-              categories.length > 0 ? /* @__PURE__ */ jsx8(
-                "div",
-                {
-                  className: "glink-segmented",
-                  role: "radiogroup",
-                  "aria-label": "Category",
-                  children: categories.map((cat) => {
-                    const active = categoryId === cat.id;
-                    return /* @__PURE__ */ jsx8(
-                      "button",
-                      {
-                        type: "button",
-                        role: "radio",
-                        "aria-checked": active,
-                        disabled: busy,
-                        className: cn(
-                          "glink-segmented-btn",
-                          active && "glink-segmented-btn-active"
-                        ),
-                        onClick: () => {
-                          if (!busy) setCategoryId(cat.id);
-                        },
-                        children: cat.name
-                      },
-                      cat.id
-                    );
-                  })
-                }
-              ) : /* @__PURE__ */ jsx8("strong", { children: "New report" }),
+          onPaste: handlePaste,
+          onDragEnter: (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            if (canAttach && ++dragDepth.current === 1) setDragging(true);
+          },
+          onDragOver: (e) => {
+            if (!hasFiles(e)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = canAttach ? "copy" : "none";
+          },
+          onDragLeave: () => {
+            if (dragDepth.current && --dragDepth.current === 0)
+              setDragging(false);
+          },
+          onDrop: (e) => {
+            dragDepth.current = 0;
+            setDragging(false);
+            if (e.defaultPrevented || !hasFiles(e)) return;
+            e.preventDefault();
+            if (canAttach) void uploadFiles(e.dataTransfer.files);
+          },
+          children: [
+            dragging && canAttach && /* @__PURE__ */ jsx8("div", { className: "glink-drop-overlay", children: "Drop images or videos to attach" }),
+            submitted ? /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-body", role: "status", children: [
+              /* @__PURE__ */ jsx8("strong", { children: "Report sent" }),
+              /* @__PURE__ */ jsx8(ClaimLink, { id: submitted.id, initial: submitted }),
               /* @__PURE__ */ jsx8(
                 "button",
                 {
                   type: "button",
-                  className: "glink-icon-btn",
+                  autoFocus: true,
+                  className: "glink-btn glink-btn-primary",
                   onClick: () => onOpenChange(false),
-                  "aria-label": "Close",
-                  children: /* @__PURE__ */ jsx8(XIcon, { size: 15 })
+                  children: "Done"
                 }
               )
-            ] }),
-            /* @__PURE__ */ jsxs6("form", { onSubmit: handleSubmit, children: [
-              /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-body", children: [
-                showDesktopAuth && /* @__PURE__ */ jsx8(
-                  GlinkDesktopAuthPanel,
-                  {
-                    initialEmail: reportingEmail ?? "",
-                    onAuthenticated: () => {
-                      setError(null);
-                    }
-                  }
-                ),
-                needsVerification && /* @__PURE__ */ jsxs6(
+            ] }) : /* @__PURE__ */ jsxs6(Fragment3, { children: [
+              /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-header", children: [
+                categories.length > 0 ? /* @__PURE__ */ jsx8(
                   "div",
                   {
-                    className: "glink-verify-box",
-                    "data-testid": "glink-verify-step",
-                    children: [
-                      /* @__PURE__ */ jsxs6("div", { className: "glink-verify-row", children: [
-                        /* @__PURE__ */ jsxs6("span", { className: "glink-verify-label", children: [
-                          "Verify ",
-                          reportingEmail ?? "email"
-                        ] }),
-                        /* @__PURE__ */ jsx8(
-                          "button",
-                          {
-                            type: "button",
-                            className: "glink-btn glink-btn-secondary glink-btn-xs",
-                            onClick: handleSendCode,
-                            disabled: sendingCode || resendCooldown > 0,
-                            children: sendingCode ? "Sending\u2026" : resendCooldown > 0 ? `Resend (${resendCooldown}s)` : challengeId ? "Resend code" : "Send code"
-                          }
-                        )
-                      ] }),
-                      challengeId && /* @__PURE__ */ jsxs6("div", { className: "glink-verify-input-row", children: [
-                        /* @__PURE__ */ jsx8(
-                          "input",
-                          {
-                            type: "text",
-                            inputMode: "numeric",
-                            autoComplete: "one-time-code",
-                            autoFocus: true,
-                            maxLength: 6,
-                            placeholder: "6-digit code",
-                            "aria-label": "Verification code",
-                            className: "glink-input glink-otp-input",
-                            value: otpCode,
-                            onChange: (e) => setOtpCode(
-                              e.target.value.replace(/\D/g, "").slice(0, 6)
-                            )
-                          }
-                        ),
-                        /* @__PURE__ */ jsx8(
-                          "button",
-                          {
-                            type: "button",
-                            className: "glink-btn glink-btn-primary glink-btn-xs",
-                            onClick: handleVerifyCode,
-                            disabled: otpCode.length !== 6 || verifyingCode,
-                            children: verifyingCode ? "Verifying\u2026" : "Verify"
-                          }
-                        )
-                      ] }),
-                      verifyError && /* @__PURE__ */ jsx8("div", { className: "glink-field-error", role: "alert", children: verifyError })
-                    ]
+                    className: "glink-segmented",
+                    role: "radiogroup",
+                    "aria-label": "Category",
+                    children: categories.map((cat) => {
+                      const active = categoryId === cat.id;
+                      return /* @__PURE__ */ jsx8(
+                        "button",
+                        {
+                          type: "button",
+                          role: "radio",
+                          "aria-checked": active,
+                          disabled: busy,
+                          className: cn(
+                            "glink-segmented-btn",
+                            active && "glink-segmented-btn-active"
+                          ),
+                          onClick: () => {
+                            if (!busy) setCategoryId(cat.id);
+                          },
+                          children: cat.name
+                        },
+                        cat.id
+                      );
+                    })
                   }
-                ),
-                /* @__PURE__ */ jsxs6("div", { className: "glink-field", children: [
-                  /* @__PURE__ */ jsx8("label", { className: "glink-sr-only", htmlFor: "glink-report-title", children: "Title" }),
-                  /* @__PURE__ */ jsx8(
-                    "input",
+                ) : /* @__PURE__ */ jsx8("strong", { children: "New report" }),
+                /* @__PURE__ */ jsx8(
+                  "button",
+                  {
+                    type: "button",
+                    className: "glink-icon-btn",
+                    onClick: () => onOpenChange(false),
+                    "aria-label": "Close",
+                    children: /* @__PURE__ */ jsx8(XIcon, { size: 15 })
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsxs6("form", { onSubmit: handleSubmit, children: [
+                /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-body", children: [
+                  showDesktopAuth && /* @__PURE__ */ jsx8(
+                    GlinkDesktopAuthPanel,
                     {
-                      ref: titleInputRef,
-                      id: "glink-report-title",
-                      type: "text",
-                      className: "glink-input glink-title-input",
-                      maxLength: intake ? 200 : void 0,
-                      placeholder: "Summary",
-                      value: title,
-                      onChange: (e) => setTitle(e.target.value),
-                      disabled: busy,
-                      required: true
-                    }
-                  )
-                ] }),
-                /* @__PURE__ */ jsxs6("div", { className: "glink-field", children: [
-                  /* @__PURE__ */ jsx8(
-                    "label",
-                    {
-                      className: "glink-sr-only",
-                      htmlFor: "glink-report-content",
-                      children: "Description"
+                      initialEmail: reportingEmail ?? "",
+                      onAuthenticated: () => {
+                        setError(null);
+                      }
                     }
                   ),
-                  /* @__PURE__ */ jsx8(
-                    "textarea",
+                  needsVerification && /* @__PURE__ */ jsxs6(
+                    "div",
                     {
-                      id: "glink-report-content",
-                      className: "glink-textarea",
-                      maxLength: intake ? maxContent : void 0,
-                      rows: 4,
-                      placeholder: "Details (paste screenshot anytime)",
-                      value: content,
-                      onChange: (e) => setContent(e.target.value),
-                      onPaste: handlePaste,
-                      disabled: busy,
-                      required: true
+                      className: "glink-verify-box",
+                      "data-testid": "glink-verify-step",
+                      children: [
+                        /* @__PURE__ */ jsxs6("div", { className: "glink-verify-row", children: [
+                          /* @__PURE__ */ jsxs6("span", { className: "glink-verify-label", children: [
+                            "Verify ",
+                            reportingEmail ?? "email"
+                          ] }),
+                          /* @__PURE__ */ jsx8(
+                            "button",
+                            {
+                              type: "button",
+                              className: "glink-btn glink-btn-secondary glink-btn-xs",
+                              onClick: handleSendCode,
+                              disabled: sendingCode || resendCooldown > 0,
+                              children: sendingCode ? "Sending\u2026" : resendCooldown > 0 ? `Resend (${resendCooldown}s)` : challengeId ? "Resend code" : "Send code"
+                            }
+                          )
+                        ] }),
+                        challengeId && /* @__PURE__ */ jsxs6("div", { className: "glink-verify-input-row", children: [
+                          /* @__PURE__ */ jsx8(
+                            "input",
+                            {
+                              type: "text",
+                              inputMode: "numeric",
+                              autoComplete: "one-time-code",
+                              autoFocus: true,
+                              maxLength: 6,
+                              placeholder: "6-digit code",
+                              "aria-label": "Verification code",
+                              className: "glink-input glink-otp-input",
+                              value: otpCode,
+                              onChange: (e) => setOtpCode(
+                                e.target.value.replace(/\D/g, "").slice(0, 6)
+                              )
+                            }
+                          ),
+                          /* @__PURE__ */ jsx8(
+                            "button",
+                            {
+                              type: "button",
+                              className: "glink-btn glink-btn-primary glink-btn-xs",
+                              onClick: handleVerifyCode,
+                              disabled: otpCode.length !== 6 || verifyingCode,
+                              children: verifyingCode ? "Verifying\u2026" : "Verify"
+                            }
+                          )
+                        ] }),
+                        verifyError && /* @__PURE__ */ jsx8("div", { className: "glink-field-error", role: "alert", children: verifyError })
+                      ]
                     }
-                  )
-                ] }),
-                intake && /* @__PURE__ */ jsx8(IntakeContactFields, { ...contactDefaults, disabled: busy }),
-                /* @__PURE__ */ jsx8(
-                  GlinkAttachmentPicker,
-                  {
-                    intake: Boolean(intake),
-                    uploads,
-                    onAddFiles: (files) => void uploadFiles(files),
-                    onRemove: removeUpload,
-                    disabled: busy || authBlocked
-                  }
-                ),
-                diagnosticsProvider && /* @__PURE__ */ jsxs6("label", { className: "glink-diagnostics-toggle", children: [
+                  ),
+                  /* @__PURE__ */ jsxs6("div", { className: "glink-field", children: [
+                    /* @__PURE__ */ jsx8("label", { className: "glink-sr-only", htmlFor: "glink-report-title", children: "Title" }),
+                    /* @__PURE__ */ jsx8(
+                      "input",
+                      {
+                        ref: titleInputRef,
+                        id: "glink-report-title",
+                        type: "text",
+                        className: "glink-input glink-title-input",
+                        maxLength: intake ? 200 : void 0,
+                        placeholder: "Summary",
+                        value: title,
+                        onChange: (e) => setTitle(e.target.value),
+                        disabled: busy,
+                        required: true
+                      }
+                    )
+                  ] }),
+                  /* @__PURE__ */ jsxs6("div", { className: "glink-field", children: [
+                    /* @__PURE__ */ jsx8(
+                      "label",
+                      {
+                        className: "glink-sr-only",
+                        htmlFor: "glink-report-content",
+                        children: "Description"
+                      }
+                    ),
+                    /* @__PURE__ */ jsx8(
+                      "textarea",
+                      {
+                        id: "glink-report-content",
+                        className: "glink-textarea",
+                        maxLength: intake ? maxContent : void 0,
+                        rows: 4,
+                        placeholder: "Details (paste screenshot anytime)",
+                        value: content,
+                        onChange: (e) => setContent(e.target.value),
+                        disabled: busy,
+                        required: true
+                      }
+                    )
+                  ] }),
+                  intake && /* @__PURE__ */ jsx8(IntakeContactFields, { ...contactDefaults, disabled: busy }),
                   /* @__PURE__ */ jsx8(
-                    "input",
+                    GlinkAttachmentPicker,
                     {
-                      type: "checkbox",
-                      checked: includeDiagnostics,
-                      onChange: (e) => setIncludeDiagnostics(e.target.checked),
+                      intake: Boolean(intake),
+                      prepareFile: effectivePrepareFile,
+                      uploads,
+                      onAddFiles: (files) => void uploadFiles(files),
+                      onRemove: removeUpload,
                       disabled: busy || authBlocked
                     }
                   ),
-                  /* @__PURE__ */ jsx8("span", { children: "Include diagnostics" })
+                  diagnosticsProvider && /* @__PURE__ */ jsxs6("label", { className: "glink-diagnostics-toggle", children: [
+                    /* @__PURE__ */ jsx8(
+                      "input",
+                      {
+                        type: "checkbox",
+                        checked: includeDiagnostics,
+                        onChange: (e) => setIncludeDiagnostics(e.target.checked),
+                        disabled: busy || authBlocked
+                      }
+                    ),
+                    /* @__PURE__ */ jsx8("span", { children: "Include diagnostics" })
+                  ] }),
+                  (error || uploadError) && /* @__PURE__ */ jsx8("div", { className: "glink-alert glink-alert-error", role: "alert", children: error ?? uploadError })
                 ] }),
-                (error || uploadError) && /* @__PURE__ */ jsx8("div", { className: "glink-alert glink-alert-error", role: "alert", children: error ?? uploadError })
-              ] }),
-              /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-footer", children: [
-                /* @__PURE__ */ jsx8("div", { className: "glink-footer-meta", children: glinkAccount ? `@${glinkAccount.username ?? glinkAccount.email}` : reportingEmail ?? "" }),
-                /* @__PURE__ */ jsxs6("div", { className: "glink-footer-actions", children: [
-                  /* @__PURE__ */ jsx8(
-                    "button",
-                    {
-                      type: "button",
-                      className: "glink-btn glink-btn-secondary",
-                      onClick: () => onOpenChange(false),
-                      children: "Cancel"
-                    }
-                  ),
-                  /* @__PURE__ */ jsx8(
-                    "button",
-                    {
-                      type: "submit",
-                      className: "glink-btn glink-btn-primary",
-                      disabled: authBlocked || busy || uploading || !title.trim() || !content.trim(),
-                      children: collectingDiagnostics ? "Collecting diagnostics\u2026" : submitting ? "Submitting\u2026" : uploading ? "Uploading\u2026" : "Submit"
-                    }
-                  )
+                /* @__PURE__ */ jsxs6("div", { className: "glink-dialog-footer", children: [
+                  /* @__PURE__ */ jsx8("div", { className: "glink-footer-meta", children: glinkAccount ? `@${glinkAccount.username ?? glinkAccount.email}` : reportingEmail ?? "" }),
+                  /* @__PURE__ */ jsxs6("div", { className: "glink-footer-actions", children: [
+                    /* @__PURE__ */ jsx8(
+                      "button",
+                      {
+                        type: "button",
+                        className: "glink-btn glink-btn-secondary",
+                        onClick: () => onOpenChange(false),
+                        children: "Cancel"
+                      }
+                    ),
+                    /* @__PURE__ */ jsx8(
+                      "button",
+                      {
+                        type: "submit",
+                        className: "glink-btn glink-btn-primary",
+                        disabled: authBlocked || busy || uploading || !title.trim() || !content.trim(),
+                        children: collectingDiagnostics ? "Collecting diagnostics\u2026" : submitting ? "Submitting\u2026" : uploading && !uploads.some((item) => item.status === "preparing") ? "Uploading\u2026" : "Submit"
+                      }
+                    )
+                  ] })
                 ] })
               ] })
             ] })
-          ] })
+          ]
         }
       )
     }
@@ -2987,10 +3120,10 @@ function GlinkReportDialog({
 
 // src/react/GlinkThreadView.tsx
 import {
-  useEffect as useEffect8,
+  useEffect as useEffect7,
   useMemo as useMemo3,
-  useRef as useRef7,
-  useState as useState8
+  useRef as useRef6,
+  useState as useState7
 } from "react";
 import { Fragment as Fragment4, jsx as jsx9, jsxs as jsxs7 } from "react/jsx-runtime";
 function AttachmentGrid({
@@ -3047,6 +3180,8 @@ function GlinkThreadView(props) {
 }
 function GlinkThreadViewInner({
   requestId,
+  prepareFile,
+  maxRawFileBytes,
   onBack,
   className
 }) {
@@ -3072,13 +3207,15 @@ function GlinkThreadViewInner({
     error: uploadError,
     uploadFiles,
     removeUpload,
-    clearUploads
-  } = useComposerUploads();
-  const [replyText, setReplyText] = useState8("");
-  const [actionError, setActionError] = useState8(null);
-  const [togglingState, setTogglingState] = useState8(false);
-  const mountedRef = useRef7(true);
-  useEffect8(() => {
+    clearUploads,
+    flushing,
+    prepareFile: effectivePrepareFile
+  } = useComposerUploads({ prepareFile, maxRawFileBytes });
+  const [replyText, setReplyText] = useState7("");
+  const [actionError, setActionError] = useState7(null);
+  const [togglingState, setTogglingState] = useState7(false);
+  const mountedRef = useRef6(true);
+  useEffect7(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -3357,7 +3494,7 @@ function GlinkThreadViewInner({
           onChange: (e) => setReplyText(e.target.value),
           onPaste: handlePaste,
           onKeyDown: handleKeyDown,
-          disabled: submitting || Boolean(intake && uploading)
+          disabled: submitting || flushing
         }
       ),
       /* @__PURE__ */ jsxs7("div", { className: "glink-reply-actions", children: [
@@ -3365,10 +3502,11 @@ function GlinkThreadViewInner({
           GlinkAttachmentPicker,
           {
             intake: Boolean(intake),
+            prepareFile: effectivePrepareFile,
             uploads,
             onAddFiles: (files) => void uploadFiles(files),
             onRemove: removeUpload,
-            disabled: submitting || Boolean(intake && uploading),
+            disabled: submitting || flushing,
             compact: true
           }
         ),
@@ -3389,12 +3527,100 @@ function GlinkThreadViewInner({
   ] });
 }
 
+// src/react/RequestList.tsx
+import { jsx as jsx10, jsxs as jsxs8 } from "react/jsx-runtime";
+function RequestList({
+  requests,
+  onSelect,
+  showReadButton = false,
+  showZeroComments = false
+}) {
+  const { markRead: markRequestRead, markUnread: markRequestUnread } = useGlinkRequests();
+  return /* @__PURE__ */ jsx10("ul", { className: "glink-request-list", children: requests.map((req) => /* @__PURE__ */ jsxs8(
+    "li",
+    {
+      className: cn(
+        "glink-request-row",
+        req.unread && "glink-request-row-unread"
+      ),
+      children: [
+        /* @__PURE__ */ jsxs8(
+          "div",
+          {
+            role: "button",
+            tabIndex: 0,
+            className: "glink-request-main",
+            onClick: () => onSelect(req.id),
+            onKeyDown: (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelect(req.id);
+              }
+            },
+            children: [
+              /* @__PURE__ */ jsxs8("div", { className: "glink-request-top", children: [
+                /* @__PURE__ */ jsx10("span", { className: "glink-request-title", children: req.title }),
+                req.unread && /* @__PURE__ */ jsx10(
+                  "span",
+                  {
+                    className: "glink-unread-dot",
+                    "aria-label": formatUnreadReason(req.unreadReason)
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ jsxs8("div", { className: "glink-request-meta", children: [
+                /* @__PURE__ */ jsxs8("span", { className: "glink-status-badge", children: [
+                  /* @__PURE__ */ jsx10(
+                    "span",
+                    {
+                      className: "glink-status-dot",
+                      style: req.statusColor ? { backgroundColor: req.statusColor } : void 0
+                    }
+                  ),
+                  req.statusLabel
+                ] }),
+                req.category && /* @__PURE__ */ jsx10("span", { className: "glink-pill glink-pill-muted", children: req.category.name }),
+                (req.commentCount > 0 || showZeroComments) && /* @__PURE__ */ jsxs8("span", { className: "glink-meta-inline", children: [
+                  /* @__PURE__ */ jsx10(MessageSquareIcon, { size: 11 }),
+                  req.commentCount
+                ] }),
+                /* @__PURE__ */ jsx10(RelativeDate, { className: "glink-date", iso: req.updatedAt })
+              ] })
+            ]
+          }
+        ),
+        showReadButton && /* @__PURE__ */ jsx10(
+          "button",
+          {
+            type: "button",
+            className: "glink-icon-btn glink-request-read-btn",
+            title: req.unread ? "Mark read" : "Mark unread",
+            "aria-label": req.unread ? `Mark ${req.title} read` : `Mark ${req.title} unread`,
+            onClick: (e) => {
+              e.stopPropagation();
+              if (req.unread) {
+                void markRequestRead(req.id).catch(() => {
+                });
+              } else {
+                void markRequestUnread(req.id).catch(() => {
+                });
+              }
+            },
+            children: /* @__PURE__ */ jsx10(CheckIcon, { size: 13 })
+          }
+        )
+      ]
+    },
+    req.id
+  )) });
+}
+
 // src/react/GlinkNotificationBell.tsx
-import { Fragment as Fragment5, jsx as jsx10, jsxs as jsxs8 } from "react/jsx-runtime";
+import { Fragment as Fragment5, jsx as jsx11, jsxs as jsxs9 } from "react/jsx-runtime";
 var MOBILE_SHEET_BREAKPOINT = 640;
 var DEFAULT_SIDE_OFFSET = 12;
 var DEFAULT_COLLISION_PADDING = 16;
-var useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect9;
+var useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect8;
 function getIsNarrowViewport() {
   return typeof window !== "undefined" && window.innerWidth < MOBILE_SHEET_BREAKPOINT;
 }
@@ -3468,6 +3694,8 @@ function GlinkUpdatesSurface({
   diagnosticsProvider,
   defaultIncludeDiagnostics,
   defaultReporterEmail,
+  prepareFile,
+  maxRawFileBytes,
   defaultReporterName,
   align = "right",
   theme: themeProp,
@@ -3523,9 +3751,7 @@ function GlinkUpdatesSurface({
     loaded: requestsLoaded,
     loading: requestsLoading,
     error: requestsError,
-    refresh: refreshRequests,
-    markRead: markRequestRead,
-    markUnread: markRequestUnread
+    refresh: refreshRequests
   } = useGlinkRequests();
   const {
     glinkAccount,
@@ -3539,8 +3765,8 @@ function GlinkUpdatesSurface({
   const resolvedTheme = themeProp ?? providerTheme;
   const effectiveBadge = badge ?? (isUpdates ? "dot" : "count");
   const effectivePresentationMode = presentation ?? (isUpdates ? "auto" : "popover");
-  const [isNarrowViewport, setIsNarrowViewport] = useState9(getIsNarrowViewport);
-  useEffect9(() => {
+  const [isNarrowViewport, setIsNarrowViewport] = useState8(getIsNarrowViewport);
+  useEffect8(() => {
     if (effectivePresentationMode !== "auto" || typeof window === "undefined") {
       return;
     }
@@ -3559,23 +3785,23 @@ function GlinkUpdatesSurface({
     isUpdates || effectivePlacement !== void 0 || resolvedPresentation === "sheet" || portalContainer !== void 0
   );
   const portalTarget = shouldPortal ? portalContainer ?? (typeof document !== "undefined" ? document.body : null) : null;
-  const [uncontrolledOpen, setUncontrolledOpen] = useState9(defaultOpen);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState8(defaultOpen);
   const isOpen = controlledOpen ?? uncontrolledOpen;
-  const setOpen = useCallback3(
+  const setOpen = useCallback2(
     (next) => {
       if (controlledOpen === void 0) setUncontrolledOpen(next);
       onOpenChange?.(next);
     },
     [controlledOpen, onOpenChange]
   );
-  const [uncontrolledTab, setUncontrolledTab] = useState9(
+  const [uncontrolledTab, setUncontrolledTab] = useState8(
     defaultTab ?? "changelogs"
   );
   const tab = controlledTab ?? uncontrolledTab;
-  const userSelectedTabRef = useRef8(false);
-  const wasOpenRef = useRef8(false);
-  const smartTabResolvedForOpenRef = useRef8(false);
-  const setTab = useCallback3(
+  const userSelectedTabRef = useRef7(false);
+  const wasOpenRef = useRef7(false);
+  const smartTabResolvedForOpenRef = useRef7(false);
+  const setTab = useCallback2(
     (next, fromUser = false) => {
       if (fromUser) {
         userSelectedTabRef.current = true;
@@ -3585,21 +3811,21 @@ function GlinkUpdatesSurface({
     },
     [controlledTab, onTabChange]
   );
-  const [selectedRequestId, setSelectedRequestId] = useState9(
+  const [selectedRequestId, setSelectedRequestId] = useState8(
     null
   );
-  const [internalReportOpen, setInternalReportOpen] = useState9(false);
-  const [claimOpen, setClaimOpen] = useState9(false);
-  const [connecting, setConnecting] = useState9(false);
-  const [disconnecting, setDisconnecting] = useState9(false);
-  const [signingOutDesktop, setSigningOutDesktop] = useState9(false);
-  const [accountError, setAccountError] = useState9(null);
-  const [popoverCoords, setPopoverCoords] = useState9({ top: collisionPadding, left: collisionPadding });
-  const rootRef = useRef8(null);
-  const triggerRef = useRef8(null);
-  const popoverRef = useRef8(null);
-  const seenSentOnOpenRef = useRef8(false);
-  const statusAttemptedOnOpenRef = useRef8(false);
+  const [internalReportOpen, setInternalReportOpen] = useState8(false);
+  const [claimOpen, setClaimOpen] = useState8(false);
+  const [connecting, setConnecting] = useState8(false);
+  const [disconnecting, setDisconnecting] = useState8(false);
+  const [signingOutDesktop, setSigningOutDesktop] = useState8(false);
+  const [accountError, setAccountError] = useState8(null);
+  const [popoverCoords, setPopoverCoords] = useState8({ top: collisionPadding, left: collisionPadding });
+  const rootRef = useRef7(null);
+  const triggerRef = useRef7(null);
+  const popoverRef = useRef7(null);
+  const seenSentOnOpenRef = useRef7(false);
+  const statusAttemptedOnOpenRef = useRef7(false);
   const isDisabled = Boolean(status && !status.enabled);
   const inRequests = tab === "requests";
   const verifyRequests = inRequests && (status && !status.emailVerified && !glinkAccount || requestsError?.code === "EMAIL_NOT_VERIFIED" || requestsError?.code === "EMAIL_PROOF_EXPIRED");
@@ -3610,7 +3836,7 @@ function GlinkUpdatesSurface({
     returnFocusRef: triggerRef,
     paused: internalReportOpen || claimOpen
   });
-  useEffect9(() => {
+  useEffect8(() => {
     const justOpened = isOpen && !wasOpenRef.current;
     wasOpenRef.current = isOpen;
     if (!isOpen) {
@@ -3635,7 +3861,7 @@ function GlinkUpdatesSurface({
       setUncontrolledTab(unreadRequests > 0 ? "requests" : "changelogs");
     }
   }, [isOpen, isUpdates, controlledTab, defaultTab, status, unreadRequests]);
-  const updatePopoverPosition = useCallback3(() => {
+  const updatePopoverPosition = useCallback2(() => {
     const popover = popoverRef.current;
     if (!isOpen || resolvedPresentation !== "popover" || !popover) return;
     if (!shouldPortal && rootRef.current) {
@@ -3705,7 +3931,7 @@ function GlinkUpdatesSurface({
     changelogs.length,
     requests.length
   ]);
-  useEffect9(() => {
+  useEffect8(() => {
     if (!isOpen || isDisabled) return;
     const handlePointerDown = (e) => {
       if (internalReportOpen || claimOpen) return;
@@ -3731,7 +3957,7 @@ function GlinkUpdatesSurface({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [isOpen, isDisabled, internalReportOpen, claimOpen, setOpen]);
-  useEffect9(() => {
+  useEffect8(() => {
     if (!isOpen) {
       seenSentOnOpenRef.current = false;
       statusAttemptedOnOpenRef.current = false;
@@ -3739,11 +3965,11 @@ function GlinkUpdatesSurface({
       setAccountError(null);
     }
   }, [isOpen]);
-  useEffect9(() => {
+  useEffect8(() => {
     seenSentOnOpenRef.current = false;
     statusAttemptedOnOpenRef.current = false;
   }, [store, channel, app, visibilityMode]);
-  useEffect9(() => {
+  useEffect8(() => {
     if (!isOpen || isDisabled) return;
     if (!status) {
       if (!statusLoading && !statusAttemptedOnOpenRef.current && (!autoFetch || statusError)) {
@@ -3780,7 +4006,7 @@ function GlinkUpdatesSurface({
     refreshChangelogs,
     refreshRequests
   ]);
-  useEffect9(() => {
+  useEffect8(() => {
     if (!isOpen || isDisabled || showDesktopAuth || !status || tab !== "changelogs" || !changelogsLoaded || seenSentOnOpenRef.current) {
       return;
     }
@@ -3800,7 +4026,7 @@ function GlinkUpdatesSurface({
     changelogs,
     markChangelogsSeen
   ]);
-  const handleToggleOpen = useCallback3(() => {
+  const handleToggleOpen = useCallback2(() => {
     const next = !isOpen;
     if (next && isUpdates && controlledTab === void 0 && defaultTab === void 0 && status) {
       userSelectedTabRef.current = false;
@@ -3880,7 +4106,7 @@ function GlinkUpdatesSurface({
   const dialogAriaLabel = baseAriaLabel;
   const requestsTabLabel = "My requests";
   const reportButtonLabel = isUpdates ? "Send feedback" : "Report";
-  const resolvedIcon = icon !== void 0 ? icon : isUpdates ? /* @__PURE__ */ jsx10(MegaphoneIcon, { size: 17 }) : /* @__PURE__ */ jsx10(BellIcon, { size: 17 });
+  const resolvedIcon = icon !== void 0 ? icon : isUpdates ? /* @__PURE__ */ jsx11(MegaphoneIcon, { size: 17 }) : /* @__PURE__ */ jsx11(BellIcon, { size: 17 });
   const triggerState = {
     open: isOpen,
     totalUnread,
@@ -3897,10 +4123,10 @@ function GlinkUpdatesSurface({
     "aria-expanded": isOpen,
     "aria-haspopup": "dialog"
   };
-  const panelInner = /* @__PURE__ */ jsxs8(Fragment5, { children: [
-    /* @__PURE__ */ jsxs8("div", { className: "glink-popover-header", children: [
-      /* @__PURE__ */ jsxs8("div", { className: "glink-tabs", role: "tablist", children: [
-        /* @__PURE__ */ jsxs8(
+  const panelInner = /* @__PURE__ */ jsxs9(Fragment5, { children: [
+    /* @__PURE__ */ jsxs9("div", { className: "glink-popover-header", children: [
+      /* @__PURE__ */ jsxs9("div", { className: "glink-tabs", role: "tablist", children: [
+        /* @__PURE__ */ jsxs9(
           "button",
           {
             type: "button",
@@ -3915,12 +4141,12 @@ function GlinkUpdatesSurface({
               setSelectedRequestId(null);
             },
             children: [
-              /* @__PURE__ */ jsx10("span", { children: "What's new" }),
-              unreadChangelogs > 0 && /* @__PURE__ */ jsx10("span", { className: "glink-tab-count", children: unreadChangelogs })
+              /* @__PURE__ */ jsx11("span", { children: "What's new" }),
+              unreadChangelogs > 0 && /* @__PURE__ */ jsx11("span", { className: "glink-tab-count", children: unreadChangelogs })
             ]
           }
         ),
-        /* @__PURE__ */ jsxs8(
+        /* @__PURE__ */ jsxs9(
           "button",
           {
             type: "button",
@@ -3932,39 +4158,39 @@ function GlinkUpdatesSurface({
             ),
             onClick: () => setTab("requests", true),
             children: [
-              /* @__PURE__ */ jsx10("span", { children: requestsTabLabel }),
-              unreadRequests > 0 && /* @__PURE__ */ jsx10("span", { className: "glink-tab-count", children: unreadRequests })
+              /* @__PURE__ */ jsx11("span", { children: requestsTabLabel }),
+              unreadRequests > 0 && /* @__PURE__ */ jsx11("span", { className: "glink-tab-count", children: unreadRequests })
             ]
           }
         )
       ] }),
-      /* @__PURE__ */ jsxs8("div", { className: "glink-popover-header-actions", children: [
-        showReportButton && /* @__PURE__ */ jsxs8(
+      /* @__PURE__ */ jsxs9("div", { className: "glink-popover-header-actions", children: [
+        showReportButton && /* @__PURE__ */ jsxs9(
           "button",
           {
             type: "button",
             className: "glink-btn glink-btn-secondary glink-btn-xs",
             onClick: handleOpenReport,
             children: [
-              /* @__PURE__ */ jsx10(PlusIcon, { size: 13 }),
+              /* @__PURE__ */ jsx11(PlusIcon, { size: 13 }),
               reportButtonLabel
             ]
           }
         ),
-        resolvedPresentation === "sheet" && /* @__PURE__ */ jsx10(
+        resolvedPresentation === "sheet" && /* @__PURE__ */ jsx11(
           "button",
           {
             type: "button",
             className: "glink-icon-btn",
             "aria-label": "Close",
             onClick: () => setOpen(false),
-            children: /* @__PURE__ */ jsx10(XIcon, { size: 15 })
+            children: /* @__PURE__ */ jsx11(XIcon, { size: 15 })
           }
         )
       ] })
     ] }),
-    inRequests && (showDesktopAuth || !selectedRequestId) && requestsHelpText && /* @__PURE__ */ jsx10("p", { className: "glink-requests-help", children: requestsHelpText }),
-    /* @__PURE__ */ jsx10("div", { className: "glink-popover-body", children: showDesktopAuth ? /* @__PURE__ */ jsx10("div", { className: "glink-desktop-auth-pane", children: /* @__PURE__ */ jsx10(
+    inRequests && (showDesktopAuth || !selectedRequestId) && requestsHelpText && /* @__PURE__ */ jsx11("p", { className: "glink-requests-help", children: requestsHelpText }),
+    /* @__PURE__ */ jsx11("div", { className: "glink-popover-body", children: showDesktopAuth ? /* @__PURE__ */ jsx11("div", { className: "glink-desktop-auth-pane", children: /* @__PURE__ */ jsx11(
       GlinkDesktopAuthPanel,
       {
         initialEmail: reportingEmail ?? "",
@@ -3972,9 +4198,9 @@ function GlinkUpdatesSurface({
           seenSentOnOpenRef.current = false;
         }
       }
-    ) }) : !status && statusError ? /* @__PURE__ */ jsxs8("div", { className: "glink-empty", children: [
-      /* @__PURE__ */ jsx10("div", { className: "glink-alert glink-alert-error", role: "alert", children: statusError.message }),
-      /* @__PURE__ */ jsx10(
+    ) }) : !status && statusError ? /* @__PURE__ */ jsxs9("div", { className: "glink-empty", children: [
+      /* @__PURE__ */ jsx11("div", { className: "glink-alert glink-alert-error", role: "alert", children: statusError.message }),
+      /* @__PURE__ */ jsx11(
         "button",
         {
           type: "button",
@@ -3984,10 +4210,10 @@ function GlinkUpdatesSurface({
           children: "Retry"
         }
       )
-    ] }) : !status ? /* @__PURE__ */ jsx10("div", { className: "glink-empty", children: "Loading\u2026" }) : tab === "changelogs" ? /* @__PURE__ */ jsxs8("div", { className: "glink-changelog-pane", children: [
-      (unreadChangelogs > 0 || digest) && /* @__PURE__ */ jsxs8("div", { className: "glink-pane-bar", children: [
-        /* @__PURE__ */ jsx10("span", { className: "glink-pane-count", children: unreadChangelogs > 0 ? `${unreadChangelogs} unread` : `${digest?.releaseCount} ${digest?.releaseCount === 1 ? "release" : "releases"}` }),
-        /* @__PURE__ */ jsxs8(
+    ] }) : !status ? /* @__PURE__ */ jsx11("div", { className: "glink-empty", children: "Loading\u2026" }) : tab === "changelogs" ? /* @__PURE__ */ jsxs9("div", { className: "glink-changelog-pane", children: [
+      (unreadChangelogs > 0 || digest) && /* @__PURE__ */ jsxs9("div", { className: "glink-pane-bar", children: [
+        /* @__PURE__ */ jsx11("span", { className: "glink-pane-count", children: unreadChangelogs > 0 ? `${unreadChangelogs} unread` : `${digest?.releaseCount} ${digest?.releaseCount === 1 ? "release" : "releases"}` }),
+        /* @__PURE__ */ jsxs9(
           "button",
           {
             type: "button",
@@ -3995,13 +4221,13 @@ function GlinkUpdatesSurface({
             onClick: () => void markAllChangelogsRead().catch(() => {
             }),
             children: [
-              /* @__PURE__ */ jsx10(CheckCheckIcon, { size: 13 }),
+              /* @__PURE__ */ jsx11(CheckCheckIcon, { size: 13 }),
               unreadChangelogs > 0 ? "Mark all read" : "Dismiss"
             ]
           }
         )
       ] }),
-      changelogsLoading && changelogs.length === 0 ? /* @__PURE__ */ jsx10("div", { className: "glink-empty", children: "Loading updates\u2026" }) : changelogsError && changelogs.length === 0 ? /* @__PURE__ */ jsx10("div", { className: "glink-alert glink-alert-error", children: changelogsError.message }) : digest ? /* @__PURE__ */ jsx10(GlinkDigestView, { digest }) : changelogs.length === 0 ? /* @__PURE__ */ jsx10("div", { className: "glink-empty", children: "No updates yet." }) : /* @__PURE__ */ jsx10("ul", { className: "glink-changelog-list", children: changelogs.map((item) => /* @__PURE__ */ jsxs8(
+      changelogsLoading && changelogs.length === 0 ? /* @__PURE__ */ jsx11("div", { className: "glink-empty", children: "Loading updates\u2026" }) : changelogsError && changelogs.length === 0 ? /* @__PURE__ */ jsx11("div", { className: "glink-alert glink-alert-error", children: changelogsError.message }) : digest ? /* @__PURE__ */ jsx11(GlinkDigestView, { digest }) : changelogs.length === 0 ? /* @__PURE__ */ jsx11("div", { className: "glink-empty", children: "No updates yet." }) : /* @__PURE__ */ jsx11("ul", { className: "glink-changelog-list", children: changelogs.map((item) => /* @__PURE__ */ jsxs9(
         "li",
         {
           className: cn(
@@ -4009,20 +4235,20 @@ function GlinkUpdatesSurface({
             !item.read && "glink-changelog-card-unread"
           ),
           children: [
-            /* @__PURE__ */ jsxs8("div", { className: "glink-changelog-top", children: [
-              /* @__PURE__ */ jsxs8("div", { className: "glink-changelog-meta", children: [
-                !item.read && /* @__PURE__ */ jsx10(
+            /* @__PURE__ */ jsxs9("div", { className: "glink-changelog-top", children: [
+              /* @__PURE__ */ jsxs9("div", { className: "glink-changelog-meta", children: [
+                !item.read && /* @__PURE__ */ jsx11(
                   "span",
                   {
                     className: "glink-unread-dot",
                     "aria-label": "Unread"
                   }
                 ),
-                item.version && /* @__PURE__ */ jsxs8("span", { className: "glink-pill glink-pill-version", children: [
+                item.version && /* @__PURE__ */ jsxs9("span", { className: "glink-pill glink-pill-version", children: [
                   "v",
                   item.version.replace(/^v/i, "")
                 ] }),
-                /* @__PURE__ */ jsx10(
+                /* @__PURE__ */ jsx11(
                   RelativeDate,
                   {
                     className: "glink-date",
@@ -4030,7 +4256,7 @@ function GlinkUpdatesSurface({
                   }
                 )
               ] }),
-              !intake && /* @__PURE__ */ jsxs8(
+              !intake && /* @__PURE__ */ jsxs9(
                 "button",
                 {
                   type: "button",
@@ -4049,13 +4275,13 @@ function GlinkUpdatesSurface({
                     }
                   },
                   children: [
-                    /* @__PURE__ */ jsx10(CheckIcon, { size: 12 }),
+                    /* @__PURE__ */ jsx11(CheckIcon, { size: 12 }),
                     item.read ? "Mark unread" : "Mark read"
                   ]
                 }
               )
             ] }),
-            isSafeMediaOrLinkUrl(item.url) ? /* @__PURE__ */ jsxs8(
+            isSafeMediaOrLinkUrl(item.url) ? /* @__PURE__ */ jsxs9(
               "a",
               {
                 href: item.url,
@@ -4071,21 +4297,21 @@ function GlinkUpdatesSurface({
                   });
                 } : void 0,
                 children: [
-                  /* @__PURE__ */ jsx10("span", { children: item.title }),
-                  /* @__PURE__ */ jsx10(ExternalLinkIcon, { size: 12 })
+                  /* @__PURE__ */ jsx11("span", { children: item.title }),
+                  /* @__PURE__ */ jsx11(ExternalLinkIcon, { size: 12 })
                 ]
               }
-            ) : /* @__PURE__ */ jsx10("span", { className: "glink-changelog-title", children: /* @__PURE__ */ jsx10("span", { children: item.title }) }),
-            item.changes.length > 0 && /* @__PURE__ */ jsx10("ul", { className: "glink-change-items", children: item.changes.map((chg) => {
+            ) : /* @__PURE__ */ jsx11("span", { className: "glink-changelog-title", children: /* @__PURE__ */ jsx11("span", { children: item.title }) }),
+            item.changes.length > 0 && /* @__PURE__ */ jsx11("ul", { className: "glink-change-items", children: item.changes.map((chg) => {
               const tag = formatChangeTag(chg.tag ?? "");
-              return /* @__PURE__ */ jsxs8("li", { className: "glink-change-row", children: [
-                tag && /* @__PURE__ */ jsx10("span", { className: "glink-pill glink-pill-muted", children: tag }),
-                /* @__PURE__ */ jsx10("span", { children: chg.title })
+              return /* @__PURE__ */ jsxs9("li", { className: "glink-change-row", children: [
+                tag && /* @__PURE__ */ jsx11("span", { className: "glink-pill glink-pill-muted", children: tag }),
+                /* @__PURE__ */ jsx11("span", { children: chg.title })
               ] }, chg.id);
             }) }),
-            item.entries.length > 0 && /* @__PURE__ */ jsx10("div", { className: "glink-entry-list", children: item.entries.map((entry) => /* @__PURE__ */ jsxs8("div", { className: "glink-entry", children: [
-              /* @__PURE__ */ jsxs8("p", { className: "glink-entry-text", children: [
-                entry.emoji && /* @__PURE__ */ jsx10("span", { className: "glink-entry-emoji", children: entry.emoji }),
+            item.entries.length > 0 && /* @__PURE__ */ jsx11("div", { className: "glink-entry-list", children: item.entries.map((entry) => /* @__PURE__ */ jsxs9("div", { className: "glink-entry", children: [
+              /* @__PURE__ */ jsxs9("p", { className: "glink-entry-text", children: [
+                entry.emoji && /* @__PURE__ */ jsx11("span", { className: "glink-entry-emoji", children: entry.emoji }),
                 entry.content
               ] }),
               entry.media && entry.media.length > 0 && (() => {
@@ -4093,8 +4319,8 @@ function GlinkUpdatesSurface({
                   (m) => isSafeMediaOrLinkUrl(m.url)
                 );
                 if (safeMedia.length === 0) return null;
-                return /* @__PURE__ */ jsx10("div", { className: "glink-media-grid", children: safeMedia.map(
-                  (m, idx) => isGlinkVideoMime(m.mimeType) ? /* @__PURE__ */ jsx10(
+                return /* @__PURE__ */ jsx11("div", { className: "glink-media-grid", children: safeMedia.map(
+                  (m, idx) => isGlinkVideoMime(m.mimeType) ? /* @__PURE__ */ jsx11(
                     "video",
                     {
                       src: m.url,
@@ -4104,7 +4330,7 @@ function GlinkUpdatesSurface({
                       className: "glink-media-video"
                     },
                     `${entry.id}-${idx}`
-                  ) : /* @__PURE__ */ jsx10(
+                  ) : /* @__PURE__ */ jsx11(
                     "img",
                     {
                       src: m.url,
@@ -4122,19 +4348,21 @@ function GlinkUpdatesSurface({
         },
         item.id
       )) })
-    ] }) : selectedRequestId ? /* @__PURE__ */ jsx10(
+    ] }) : selectedRequestId ? /* @__PURE__ */ jsx11(
       GlinkThreadView,
       {
+        prepareFile,
+        maxRawFileBytes,
         requestId: selectedRequestId,
         onBack: () => setSelectedRequestId(null)
       }
-    ) : /* @__PURE__ */ jsxs8("div", { className: "glink-requests-pane", children: [
-      intake && unreadRequests > 0 && /* @__PURE__ */ jsxs8("div", { className: "glink-pane-bar", children: [
-        /* @__PURE__ */ jsxs8("span", { className: "glink-pane-count", children: [
+    ) : /* @__PURE__ */ jsxs9("div", { className: "glink-requests-pane", children: [
+      intake && unreadRequests > 0 && /* @__PURE__ */ jsxs9("div", { className: "glink-pane-bar", children: [
+        /* @__PURE__ */ jsxs9("span", { className: "glink-pane-count", children: [
           unreadRequests,
           " unread"
         ] }),
-        /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsx11(
           "button",
           {
             type: "button",
@@ -4150,93 +4378,18 @@ function GlinkUpdatesSurface({
           }
         )
       ] }),
-      (!requestsLoaded && !requestsError || requestsLoading) && requests.length === 0 ? /* @__PURE__ */ jsx10("div", { className: "glink-empty", children: "Loading requests\u2026" }) : requestsError && requests.length === 0 ? /* @__PURE__ */ jsx10("div", { className: "glink-alert glink-alert-error", children: requestsError.message }) : requests.length === 0 ? /* @__PURE__ */ jsxs8("div", { className: "glink-empty", children: [
+      (!requestsLoaded && !requestsError || requestsLoading) && requests.length === 0 ? /* @__PURE__ */ jsx11("div", { className: "glink-empty", children: "Loading requests\u2026" }) : requestsError && requests.length === 0 ? /* @__PURE__ */ jsx11("div", { className: "glink-alert glink-alert-error", children: requestsError.message }) : requests.length === 0 ? /* @__PURE__ */ jsxs9("div", { className: "glink-empty", children: [
         "No requests yet.",
         showReportButton && ` Use ${reportButtonLabel} to send your first one.`
-      ] }) : /* @__PURE__ */ jsx10("ul", { className: "glink-request-list", children: requests.map((req) => /* @__PURE__ */ jsxs8(
-        "li",
+      ] }) : /* @__PURE__ */ jsx11(
+        RequestList,
         {
-          className: cn(
-            "glink-request-row",
-            req.unread && "glink-request-row-unread"
-          ),
-          children: [
-            /* @__PURE__ */ jsxs8(
-              "div",
-              {
-                role: "button",
-                tabIndex: 0,
-                className: "glink-request-main",
-                onClick: () => setSelectedRequestId(req.id),
-                onKeyDown: (e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setSelectedRequestId(req.id);
-                  }
-                },
-                children: [
-                  /* @__PURE__ */ jsxs8("div", { className: "glink-request-top", children: [
-                    /* @__PURE__ */ jsx10("span", { className: "glink-request-title", children: req.title }),
-                    req.unread && /* @__PURE__ */ jsx10(
-                      "span",
-                      {
-                        className: "glink-unread-dot",
-                        "aria-label": formatUnreadReason(req.unreadReason)
-                      }
-                    )
-                  ] }),
-                  /* @__PURE__ */ jsxs8("div", { className: "glink-request-meta", children: [
-                    /* @__PURE__ */ jsxs8("span", { className: "glink-status-badge", children: [
-                      /* @__PURE__ */ jsx10(
-                        "span",
-                        {
-                          className: "glink-status-dot",
-                          style: req.statusColor ? { backgroundColor: req.statusColor } : void 0
-                        }
-                      ),
-                      req.statusLabel
-                    ] }),
-                    req.category && /* @__PURE__ */ jsx10("span", { className: "glink-pill glink-pill-muted", children: req.category.name }),
-                    req.commentCount > 0 && /* @__PURE__ */ jsxs8("span", { className: "glink-meta-inline", children: [
-                      /* @__PURE__ */ jsx10(MessageSquareIcon, { size: 11 }),
-                      req.commentCount
-                    ] }),
-                    /* @__PURE__ */ jsx10(
-                      RelativeDate,
-                      {
-                        className: "glink-date",
-                        iso: req.updatedAt
-                      }
-                    )
-                  ] })
-                ]
-              }
-            ),
-            !intake && /* @__PURE__ */ jsx10(
-              "button",
-              {
-                type: "button",
-                className: "glink-icon-btn glink-request-read-btn",
-                title: req.unread ? "Mark read" : "Mark unread",
-                "aria-label": req.unread ? `Mark ${req.title} read` : `Mark ${req.title} unread`,
-                onClick: (e) => {
-                  e.stopPropagation();
-                  if (req.unread) {
-                    void markRequestRead(req.id).catch(() => {
-                    });
-                  } else {
-                    void markRequestUnread(req.id).catch(() => {
-                    });
-                  }
-                },
-                children: /* @__PURE__ */ jsx10(CheckIcon, { size: 13 })
-              }
-            )
-          ]
-        },
-        req.id
-      )) }),
-      intake && nextCursor && /* @__PURE__ */ jsx10(
+          requests,
+          onSelect: setSelectedRequestId,
+          showReadButton: !intake
+        }
+      ),
+      intake && nextCursor && /* @__PURE__ */ jsx11(
         "button",
         {
           type: "button",
@@ -4247,11 +4400,11 @@ function GlinkUpdatesSurface({
           children: requestsLoading ? "Loading\u2026" : "Load more"
         }
       ),
-      requestsError && requests.length > 0 && /* @__PURE__ */ jsx10("div", { role: "alert", className: "glink-alert glink-alert-error", children: requestsError.message })
+      requestsError && requests.length > 0 && /* @__PURE__ */ jsx11("div", { role: "alert", className: "glink-alert glink-alert-error", children: requestsError.message })
     ] }) }),
-    !intake && !showDesktopAuth && (inRequests || hasDesktopSession || glinkAccount) && /* @__PURE__ */ jsxs8("div", { className: "glink-popover-footer-wrap", children: [
-      /* @__PURE__ */ jsx10("div", { className: "glink-popover-footer", children: glinkAccount ? /* @__PURE__ */ jsxs8(Fragment5, { children: [
-        /* @__PURE__ */ jsxs8(
+    !intake && !showDesktopAuth && (inRequests || hasDesktopSession || glinkAccount) && /* @__PURE__ */ jsxs9("div", { className: "glink-popover-footer-wrap", children: [
+      /* @__PURE__ */ jsx11("div", { className: "glink-popover-footer", children: glinkAccount ? /* @__PURE__ */ jsxs9(Fragment5, { children: [
+        /* @__PURE__ */ jsxs9(
           "span",
           {
             className: "glink-account-label",
@@ -4259,12 +4412,12 @@ function GlinkUpdatesSurface({
             children: [
               "Connected as",
               " ",
-              /* @__PURE__ */ jsx10("strong", { children: glinkAccount.username ? `@${glinkAccount.username}` : glinkAccount.email })
+              /* @__PURE__ */ jsx11("strong", { children: glinkAccount.username ? `@${glinkAccount.username}` : glinkAccount.email })
             ]
           }
         ),
-        /* @__PURE__ */ jsxs8("div", { className: "glink-account-actions", children: [
-          /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsxs9("div", { className: "glink-account-actions", children: [
+          /* @__PURE__ */ jsx11(
             "button",
             {
               type: "button",
@@ -4273,8 +4426,8 @@ function GlinkUpdatesSurface({
               children: "Link past reports"
             }
           ),
-          /* @__PURE__ */ jsx10("span", { className: "glink-dot-sep", children: "\xB7" }),
-          /* @__PURE__ */ jsx10(
+          /* @__PURE__ */ jsx11("span", { className: "glink-dot-sep", children: "\xB7" }),
+          /* @__PURE__ */ jsx11(
             "button",
             {
               type: "button",
@@ -4284,9 +4437,9 @@ function GlinkUpdatesSurface({
               children: disconnecting ? "Disconnecting\u2026" : "Disconnect"
             }
           ),
-          desktopMode && hasDesktopSession && /* @__PURE__ */ jsxs8(Fragment5, { children: [
-            /* @__PURE__ */ jsx10("span", { className: "glink-dot-sep", children: "\xB7" }),
-            /* @__PURE__ */ jsx10(
+          desktopMode && hasDesktopSession && /* @__PURE__ */ jsxs9(Fragment5, { children: [
+            /* @__PURE__ */ jsx11("span", { className: "glink-dot-sep", children: "\xB7" }),
+            /* @__PURE__ */ jsx11(
               "button",
               {
                 type: "button",
@@ -4298,20 +4451,20 @@ function GlinkUpdatesSurface({
             )
           ] })
         ] })
-      ] }) : /* @__PURE__ */ jsxs8(Fragment5, { children: [
-        /* @__PURE__ */ jsx10(
+      ] }) : /* @__PURE__ */ jsxs9(Fragment5, { children: [
+        /* @__PURE__ */ jsx11(
           "span",
           {
             className: "glink-account-label",
             title: reportingEmail ?? void 0,
-            children: reportingEmail ? /* @__PURE__ */ jsxs8(Fragment5, { children: [
+            children: reportingEmail ? /* @__PURE__ */ jsxs9(Fragment5, { children: [
               "Reporting as ",
-              /* @__PURE__ */ jsx10("strong", { children: reportingEmail })
+              /* @__PURE__ */ jsx11("strong", { children: reportingEmail })
             ] }) : "Glink account"
           }
         ),
-        /* @__PURE__ */ jsxs8("div", { className: "glink-account-actions", children: [
-          /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsxs9("div", { className: "glink-account-actions", children: [
+          /* @__PURE__ */ jsx11(
             "button",
             {
               type: "button",
@@ -4322,9 +4475,9 @@ function GlinkUpdatesSurface({
               children: connecting ? "Connecting\u2026" : "Link Glink account"
             }
           ),
-          reportingEmail && /* @__PURE__ */ jsxs8(Fragment5, { children: [
-            /* @__PURE__ */ jsx10("span", { className: "glink-dot-sep", children: "\xB7" }),
-            /* @__PURE__ */ jsx10(
+          reportingEmail && /* @__PURE__ */ jsxs9(Fragment5, { children: [
+            /* @__PURE__ */ jsx11("span", { className: "glink-dot-sep", children: "\xB7" }),
+            /* @__PURE__ */ jsx11(
               "button",
               {
                 type: "button",
@@ -4334,9 +4487,9 @@ function GlinkUpdatesSurface({
               }
             )
           ] }),
-          desktopMode && hasDesktopSession && /* @__PURE__ */ jsxs8(Fragment5, { children: [
-            /* @__PURE__ */ jsx10("span", { className: "glink-dot-sep", children: "\xB7" }),
-            /* @__PURE__ */ jsx10(
+          desktopMode && hasDesktopSession && /* @__PURE__ */ jsxs9(Fragment5, { children: [
+            /* @__PURE__ */ jsx11("span", { className: "glink-dot-sep", children: "\xB7" }),
+            /* @__PURE__ */ jsx11(
               "button",
               {
                 type: "button",
@@ -4349,13 +4502,13 @@ function GlinkUpdatesSurface({
           ] })
         ] })
       ] }) }),
-      accountError && /* @__PURE__ */ jsx10("div", { className: "glink-footer-error", role: "alert", children: accountError })
+      accountError && /* @__PURE__ */ jsx11("div", { className: "glink-footer-error", role: "alert", children: accountError })
     ] })
   ] });
   const renderPanel = () => {
     if (!isOpen) return null;
     if (resolvedPresentation === "sheet") {
-      const sheetNode = /* @__PURE__ */ jsx10(
+      const sheetNode = /* @__PURE__ */ jsx11(
         "div",
         {
           className: "glink-portal-root glink-sheet-backdrop",
@@ -4366,7 +4519,7 @@ function GlinkUpdatesSurface({
               setOpen(false);
             }
           },
-          children: /* @__PURE__ */ jsxs8(
+          children: /* @__PURE__ */ jsxs9(
             "div",
             {
               ref: popoverRef,
@@ -4377,7 +4530,7 @@ function GlinkUpdatesSurface({
               "aria-label": dialogAriaLabel,
               "data-glink-presentation": "sheet",
               children: [
-                /* @__PURE__ */ jsx10("div", { className: "glink-sheet-handle", "aria-hidden": "true" }),
+                /* @__PURE__ */ jsx11("div", { className: "glink-sheet-handle", "aria-hidden": "true" }),
                 panelInner
               ]
             }
@@ -4388,7 +4541,7 @@ function GlinkUpdatesSurface({
     }
     if (shouldPortal && portalTarget) {
       return createPortal(
-        /* @__PURE__ */ jsx10(
+        /* @__PURE__ */ jsx11(
           "div",
           {
             ref: popoverRef,
@@ -4409,7 +4562,7 @@ function GlinkUpdatesSurface({
         portalTarget
       );
     }
-    return /* @__PURE__ */ jsx10(
+    return /* @__PURE__ */ jsx11(
       "div",
       {
         ref: popoverRef,
@@ -4425,12 +4578,14 @@ function GlinkUpdatesSurface({
       }
     );
   };
-  const childDialogs = /* @__PURE__ */ jsxs8(Fragment5, { children: [
-    !onOpenReport && /* @__PURE__ */ jsx10(
+  const childDialogs = /* @__PURE__ */ jsxs9(Fragment5, { children: [
+    !onOpenReport && /* @__PURE__ */ jsx11(
       GlinkReportDialog,
       {
         open: internalReportOpen,
         onOpenChange: setInternalReportOpen,
+        prepareFile,
+        maxRawFileBytes,
         collectMeta,
         diagnosticsProvider,
         defaultIncludeDiagnostics,
@@ -4439,7 +4594,7 @@ function GlinkUpdatesSurface({
         theme: resolvedTheme
       }
     ),
-    /* @__PURE__ */ jsx10(
+    /* @__PURE__ */ jsx11(
       GlinkClaimModal,
       {
         open: claimOpen,
@@ -4448,7 +4603,7 @@ function GlinkUpdatesSurface({
       }
     )
   ] });
-  return /* @__PURE__ */ jsxs8(
+  return /* @__PURE__ */ jsxs9(
     "div",
     {
       ref: rootRef,
@@ -4459,7 +4614,7 @@ function GlinkUpdatesSurface({
       ),
       "data-glink-theme": resolvedTheme,
       children: [
-        renderTrigger ? renderTrigger(triggerState, triggerProps) : /* @__PURE__ */ jsxs8(
+        renderTrigger ? renderTrigger(triggerState, triggerProps) : /* @__PURE__ */ jsxs9(
           "button",
           {
             ...triggerProps,
@@ -4470,8 +4625,8 @@ function GlinkUpdatesSurface({
             ),
             children: [
               resolvedIcon,
-              hasLabel && /* @__PURE__ */ jsx10("span", { className: "glink-updates-label", children: label }),
-              effectiveBadge === "dot" && totalUnread > 0 && /* @__PURE__ */ jsx10(
+              hasLabel && /* @__PURE__ */ jsx11("span", { className: "glink-updates-label", children: label }),
+              effectiveBadge === "dot" && totalUnread > 0 && /* @__PURE__ */ jsx11(
                 "span",
                 {
                   className: cn(
@@ -4482,7 +4637,7 @@ function GlinkUpdatesSurface({
                   "aria-hidden": "true"
                 }
               ),
-              effectiveBadge === "count" && badgeText && /* @__PURE__ */ jsx10(
+              effectiveBadge === "count" && badgeText && /* @__PURE__ */ jsx11(
                 "span",
                 {
                   className: hasLabel ? "glink-updates-count" : "glink-bell-badge",
@@ -4495,7 +4650,7 @@ function GlinkUpdatesSurface({
         ),
         renderPanel(),
         shouldPortal && portalTarget && (internalReportOpen || claimOpen) ? createPortal(
-          /* @__PURE__ */ jsx10(
+          /* @__PURE__ */ jsx11(
             "div",
             {
               className: "glink-portal-root",
@@ -4511,22 +4666,22 @@ function GlinkUpdatesSurface({
   );
 }
 function GlinkNotificationBell(props) {
-  return /* @__PURE__ */ jsx10(GlinkUpdatesSurface, { ...props, variant: "bell" });
+  return /* @__PURE__ */ jsx11(GlinkUpdatesSurface, { ...props, variant: "bell" });
 }
 function GlinkUpdates(props) {
-  return /* @__PURE__ */ jsx10(GlinkUpdatesSurface, { ...props, variant: "updates" });
+  return /* @__PURE__ */ jsx11(GlinkUpdatesSurface, { ...props, variant: "updates" });
 }
 
 // src/react/GlinkEmbed.tsx
 import {
-  useCallback as useCallback4,
-  useEffect as useEffect10,
+  useCallback as useCallback3,
+  useEffect as useEffect9,
   useMemo as useMemo4,
-  useRef as useRef9,
-  useState as useState10,
+  useRef as useRef8,
+  useState as useState9,
   useSyncExternalStore as useSyncExternalStore2
 } from "react";
-import { jsx as jsx11, jsxs as jsxs9 } from "react/jsx-runtime";
+import { jsx as jsx12, jsxs as jsxs10 } from "react/jsx-runtime";
 var DEFAULT_SANDBOX = "allow-scripts allow-forms allow-popups";
 var CROSS_ORIGIN_FORM_SANDBOX = `${DEFAULT_SANDBOX} allow-same-origin`;
 var NOOP_SUBSCRIBE = () => () => {
@@ -4549,6 +4704,8 @@ function GlinkEmbed({
   mode: modeProp,
   switcher,
   prefill,
+  prepareFile,
+  maxRawFileBytes,
   authenticated = false,
   title,
   minHeight = 360,
@@ -4570,23 +4727,23 @@ function GlinkEmbed({
   const prefillGuestEmail = prefill?.guestEmail;
   const safeMinHeight = Number.isFinite(minHeight) && minHeight > 0 ? Math.round(minHeight) : 360;
   const safeMaxHeight = Number.isFinite(maxHeight) && maxHeight >= safeMinHeight ? Math.round(maxHeight) : safeMinHeight;
-  const iframeRef = useRef9(null);
-  const onResizeRef = useRef9(onResize);
-  const onLoadRef = useRef9(onLoad);
-  const onErrorRef = useRef9(onError);
+  const iframeRef = useRef8(null);
+  const onResizeRef = useRef8(onResize);
+  const onLoadRef = useRef8(onLoad);
+  const onErrorRef = useRef8(onError);
   onResizeRef.current = onResize;
   onLoadRef.current = onLoad;
   onErrorRef.current = onError;
-  const onCreatedRef = useRef9(onCreated);
+  const onCreatedRef = useRef8(onCreated);
   onCreatedRef.current = onCreated;
-  const [resolvedUrl, setResolvedUrl] = useState10(null);
-  const [loadingUrl, setLoadingUrl] = useState10(authenticated);
-  const [iframeLoaded, setIframeLoaded] = useState10(false);
-  const [height, setHeight] = useState10(safeMinHeight);
-  const [error, setError] = useState10(null);
+  const [resolvedUrl, setResolvedUrl] = useState9(null);
+  const [loadingUrl, setLoadingUrl] = useState9(authenticated);
+  const [iframeLoaded, setIframeLoaded] = useState9(false);
+  const [height, setHeight] = useState9(safeMinHeight);
+  const [error, setError] = useState9(null);
   const glinkCtx = useOptionalGlinkContext();
   const store = glinkCtx?.store ?? null;
-  const subscribeStore = useCallback4(
+  const subscribeStore = useCallback3(
     (cb) => store ? store.subscribe(cb) : NOOP_SUBSCRIBE(),
     [store]
   );
@@ -4669,7 +4826,7 @@ function GlinkEmbed({
     prefillEnv,
     prefillGuestEmail
   ]);
-  useEffect10(() => {
+  useEffect9(() => {
     if (!authenticated) {
       if (directResult.error) {
         setResolvedUrl(null);
@@ -4782,13 +4939,11 @@ function GlinkEmbed({
     prefillEnv,
     prefillGuestEmail
   ]);
-  useEffect10(() => {
+  useEffect9(() => {
     setIframeLoaded(false);
   }, [resolvedUrl]);
-  useEffect10(() => {
-    setHeight(
-      (prev) => Math.min(safeMaxHeight, Math.max(safeMinHeight, prev))
-    );
+  useEffect9(() => {
+    setHeight((prev) => Math.min(safeMaxHeight, Math.max(safeMinHeight, prev)));
   }, [safeMinHeight, safeMaxHeight]);
   const expectedOrigin = useMemo4(
     () => resolvedUrl ? extractOrigin(resolvedUrl) : allowedOrigin,
@@ -4801,7 +4956,67 @@ function GlinkEmbed({
     }
     return DEFAULT_SANDBOX;
   }, [sandboxProp, kind, expectedOrigin]);
-  useEffect10(() => {
+  useEffect9(() => {
+    if (!isRequestForm || !expectedOrigin || !prepareFile && !maxRawFileBytes)
+      return;
+    const pending = /* @__PURE__ */ new Map();
+    const handleFile = async (event) => {
+      const frame = iframeRef.current?.contentWindow;
+      if (!frame || event.source !== frame || event.origin !== expectedOrigin)
+        return;
+      const { type, id, file } = event.data ?? {};
+      if (typeof id !== "string" || !id) return;
+      if (type === "glink:cancel-file") {
+        pending.get(id)?.abort();
+        return;
+      }
+      if (type !== "glink:prepare-file" || !(file instanceof File) || pending.has(id))
+        return;
+      const controller = new AbortController();
+      pending.set(id, controller);
+      const { signal } = controller;
+      try {
+        const output = await prepareAttachment(
+          file,
+          { prepareFile, maxRawFileBytes },
+          false,
+          signal,
+          (progress) => {
+            if (pending.get(id) === controller)
+              frame.postMessage(
+                { type: "glink:file-progress", id, progress },
+                expectedOrigin
+              );
+          }
+        );
+        if (!signal.aborted)
+          frame.postMessage(
+            { type: "glink:file-prepared", id, file: output },
+            expectedOrigin
+          );
+      } catch (error2) {
+        if (!cancelled(error2, signal))
+          frame.postMessage(
+            { type: "glink:file-error", id, error: "Could not prepare file." },
+            expectedOrigin
+          );
+      } finally {
+        pending.delete(id);
+      }
+    };
+    window.addEventListener("message", handleFile);
+    return () => {
+      window.removeEventListener("message", handleFile);
+      for (const controller of pending.values()) controller.abort();
+    };
+  }, [
+    isRequestForm,
+    expectedOrigin,
+    resolvedUrl,
+    prepareFile,
+    maxRawFileBytes
+  ]);
+  useEffect9(() => {
     if (!autoResize && !isRequestForm || !expectedOrigin) return;
     const handleMessage = (event) => {
       if (event.origin !== expectedOrigin) return;
@@ -4832,16 +5047,25 @@ function GlinkEmbed({
   }, [autoResize, isRequestForm, expectedOrigin, safeMinHeight, safeMaxHeight]);
   const iframeTitle = title ?? `Glink ${kind}`;
   if (error) {
-    return /* @__PURE__ */ jsx11("div", { className: cn("glink-embed-frame glink-alert glink-alert-error", className), children: error });
+    return /* @__PURE__ */ jsx12(
+      "div",
+      {
+        className: cn(
+          "glink-embed-frame glink-alert glink-alert-error",
+          className
+        ),
+        children: error
+      }
+    );
   }
-  return /* @__PURE__ */ jsxs9(
+  return /* @__PURE__ */ jsxs10(
     "div",
     {
       className: cn("glink-embed-frame", className),
       style: { minHeight: safeMinHeight, ...style },
       children: [
-        (loadingUrl || !iframeLoaded) && /* @__PURE__ */ jsx11("div", { className: "glink-embed-loading", "aria-live": "polite", children: "Loading\u2026" }),
-        resolvedUrl && /* @__PURE__ */ jsx11(
+        (loadingUrl || !iframeLoaded) && /* @__PURE__ */ jsx12("div", { className: "glink-embed-loading", "aria-live": "polite", children: "Loading\u2026" }),
+        resolvedUrl && /* @__PURE__ */ jsx12(
           "iframe",
           {
             ref: iframeRef,
@@ -4867,20 +5091,22 @@ function GlinkEmbed({
 
 // src/react/GlinkBugReporter.tsx
 import {
-  useCallback as useCallback5,
-  useEffect as useEffect11,
+  useCallback as useCallback4,
+  useEffect as useEffect10,
   useId,
-  useRef as useRef10,
-  useState as useState11
+  useRef as useRef9,
+  useState as useState10
 } from "react";
 import { createPortal as createPortal2 } from "react-dom";
-import { Fragment as Fragment6, jsx as jsx12, jsxs as jsxs10 } from "react/jsx-runtime";
+import { Fragment as Fragment6, jsx as jsx13, jsxs as jsxs11 } from "react/jsx-runtime";
 function GlinkBugReporter({
   username,
   projectSlug,
   baseUrl = "https://glink.so",
   kind = "bug",
   prefill,
+  prepareFile,
+  maxRawFileBytes,
   theme: themeProp,
   defaultOpen = false,
   open: openProp,
@@ -4894,21 +5120,21 @@ function GlinkBugReporter({
   dialogClassName,
   onError
 }) {
-  const providerTheme = useOptionalGlinkContext()?.theme;
-  const theme = themeProp ?? providerTheme ?? "auto";
-  const [internalOpen, setInternalOpen] = useState11(defaultOpen);
+  const provider = useOptionalGlinkContext();
+  const theme = themeProp ?? provider?.theme ?? "auto";
+  const [internalOpen, setInternalOpen] = useState10(defaultOpen);
   const open = openProp ?? internalOpen;
-  const [mounted, setMounted] = useState11(false);
-  useEffect11(() => setMounted(true), []);
-  const triggerRef = useRef10(null);
-  const dialogRef = useRef10(null);
-  const closeRef = useRef10(null);
+  const [mounted, setMounted] = useState10(false);
+  useEffect10(() => setMounted(true), []);
+  const triggerRef = useRef9(null);
+  const dialogRef = useRef9(null);
+  const closeRef = useRef9(null);
   const titleId = useId();
-  const onOpenChangeRef = useRef10(onOpenChange);
+  const onOpenChangeRef = useRef9(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
-  const onCreatedRef = useRef10(onCreated);
+  const onCreatedRef = useRef9(onCreated);
   onCreatedRef.current = onCreated;
-  const setOpen = useCallback5((next) => {
+  const setOpen = useCallback4((next) => {
     setInternalOpen(next);
     onOpenChangeRef.current?.(next);
   }, []);
@@ -4917,7 +5143,7 @@ function GlinkBugReporter({
     initialFocusRef: closeRef,
     returnFocusRef: triggerRef
   });
-  useEffect11(() => {
+  useEffect10(() => {
     if (!open) return;
     const onKeyDown = (e) => {
       if (e.key === "Escape") setOpen(false);
@@ -4925,7 +5151,7 @@ function GlinkBugReporter({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, setOpen]);
-  const handleCreated = useCallback5(
+  const handleCreated = useCallback4(
     (requestId) => {
       onCreatedRef.current?.(requestId);
       if (closeOnCreated) setOpen(false);
@@ -4941,7 +5167,7 @@ function GlinkBugReporter({
     "aria-expanded": open,
     onClick: () => setOpen(!open)
   };
-  const triggerNode = trigger ? trigger({ open }, triggerProps) : /* @__PURE__ */ jsxs10(
+  const triggerNode = trigger ? trigger({ open }, triggerProps) : /* @__PURE__ */ jsxs11(
     "button",
     {
       ...triggerProps,
@@ -4951,13 +5177,13 @@ function GlinkBugReporter({
       ),
       "data-glink-theme": theme,
       children: [
-        /* @__PURE__ */ jsx12(BugIcon, { size: 14 }),
-        /* @__PURE__ */ jsx12("span", { children: heading })
+        /* @__PURE__ */ jsx13(BugIcon, { size: 14 }),
+        /* @__PURE__ */ jsx13("span", { children: heading })
       ]
     }
   );
   const dialogNode = open && mounted && typeof document !== "undefined" ? createPortal2(
-    /* @__PURE__ */ jsx12(
+    /* @__PURE__ */ jsx13(
       "div",
       {
         className: "glink-overlay glink-bug-reporter-overlay",
@@ -4965,7 +5191,7 @@ function GlinkBugReporter({
         onClick: (e) => {
           if (e.target === e.currentTarget) setOpen(false);
         },
-        children: /* @__PURE__ */ jsxs10(
+        children: /* @__PURE__ */ jsxs11(
           "div",
           {
             ref: dialogRef,
@@ -4975,9 +5201,9 @@ function GlinkBugReporter({
             "aria-modal": "true",
             "aria-labelledby": titleId,
             children: [
-              /* @__PURE__ */ jsxs10("div", { className: "glink-dialog-header", children: [
-                /* @__PURE__ */ jsx12("h2", { id: titleId, className: "glink-dialog-title", children: heading }),
-                /* @__PURE__ */ jsx12(
+              /* @__PURE__ */ jsxs11("div", { className: "glink-dialog-header", children: [
+                /* @__PURE__ */ jsx13("h2", { id: titleId, className: "glink-dialog-title", children: heading }),
+                /* @__PURE__ */ jsx13(
                   "button",
                   {
                     ref: closeRef,
@@ -4985,11 +5211,11 @@ function GlinkBugReporter({
                     className: "glink-icon-btn",
                     "aria-label": "Close",
                     onClick: () => setOpen(false),
-                    children: /* @__PURE__ */ jsx12(XIcon, { size: 15 })
+                    children: /* @__PURE__ */ jsx13(XIcon, { size: 15 })
                   }
                 )
               ] }),
-              /* @__PURE__ */ jsx12(
+              /* @__PURE__ */ jsx13(
                 GlinkEmbed,
                 {
                   kind,
@@ -4998,6 +5224,8 @@ function GlinkBugReporter({
                   baseUrl,
                   theme: theme === "auto" ? void 0 : theme,
                   prefill,
+                  prepareFile: prepareFile ?? provider?.prepareFile,
+                  maxRawFileBytes: maxRawFileBytes ?? provider?.maxRawFileBytes,
                   title: typeof heading === "string" ? heading : void 0,
                   minHeight: safeHeight,
                   maxHeight: safeHeight,
@@ -5014,7 +5242,7 @@ function GlinkBugReporter({
     ),
     document.body
   ) : null;
-  return /* @__PURE__ */ jsxs10(Fragment6, { children: [
+  return /* @__PURE__ */ jsxs11(Fragment6, { children: [
     triggerNode,
     dialogNode
   ] });
@@ -5078,7 +5306,149 @@ function createGlinkSpotlightCommands(options) {
   return commands;
 }
 
+// src/react/GlinkMyReports.tsx
+import { useEffect as useEffect11, useState as useState11 } from "react";
+import { Fragment as Fragment7, jsx as jsx14, jsxs as jsxs12 } from "react/jsx-runtime";
+function GlinkMyReports({
+  className,
+  theme,
+  showHeader = true,
+  showReportButton = true,
+  requestsHelpText,
+  onOpenReport,
+  extraContent,
+  footer,
+  ...dialog
+}) {
+  const { store, theme: providerTheme, autoFetch, desktopMode } = useGlink();
+  const {
+    status,
+    refresh: refreshStatus,
+    loading: checking,
+    error: statusError
+  } = useGlinkStatus();
+  const { needsDesktopAuth, glinkAccount, reportingEmail } = useGlinkAccount();
+  const { requests, loaded, loading, error, nextCursor, refresh } = useGlinkRequests();
+  const [filter, setFilter] = useState11("all");
+  const [selected, setSelected] = useState11(null);
+  const [open, setOpen] = useState11(false);
+  const auth = desktopMode && (needsDesktopAuth || status && !status.emailVerified && !glinkAccount || error?.code === "EMAIL_NOT_VERIFIED" || error?.code === "EMAIL_PROOF_EXPIRED");
+  useEffect11(() => {
+    if (!status && !autoFetch && !checking && !statusError && !auth)
+      void refreshStatus().catch(() => {
+      });
+  }, [autoFetch, checking, status, statusError, auth, refreshStatus]);
+  useEffect11(() => {
+    if (status?.enabled && !auth && !loaded && !loading && !error)
+      void refresh().catch(() => {
+      });
+  }, [status, auth, loaded, loading, error, refresh]);
+  const visible = requests.filter(
+    (item) => filter === "all" || item.closed === (filter === "closed")
+  );
+  const failure = error ?? (!status && statusError);
+  const empty = loaded && !loading && !failure && !visible.length && !nextCursor;
+  const reportButton = showReportButton && /* @__PURE__ */ jsx14(
+    "button",
+    {
+      type: "button",
+      className: "glink-btn glink-btn-primary glink-btn-xs",
+      onClick: () => onOpenReport ? onOpenReport(dialog.defaultCategory) : setOpen(true),
+      children: "+ Report"
+    }
+  );
+  return /* @__PURE__ */ jsxs12(
+    "section",
+    {
+      className: cn("glink-my-reports", className),
+      "data-glink-theme": theme ?? providerTheme,
+      "aria-label": "My reports",
+      children: [
+        showHeader && /* @__PURE__ */ jsx14("h2", { className: "glink-dialog-title", children: "My reports" }),
+        auth ? /* @__PURE__ */ jsx14(GlinkDesktopAuthPanel, { initialEmail: reportingEmail ?? "" }) : selected ? /* @__PURE__ */ jsx14(
+          GlinkThreadView,
+          {
+            requestId: selected,
+            onBack: () => setSelected(null),
+            prepareFile: dialog.prepareFile,
+            maxRawFileBytes: dialog.maxRawFileBytes
+          }
+        ) : status && !status.enabled ? /* @__PURE__ */ jsx14("div", { className: "glink-empty", children: "Reporting unavailable." }) : /* @__PURE__ */ jsxs12(Fragment7, { children: [
+          requestsHelpText && /* @__PURE__ */ jsx14("div", { className: "glink-reports-help", children: requestsHelpText }),
+          /* @__PURE__ */ jsxs12("div", { className: "glink-reports-actions", children: [
+            /* @__PURE__ */ jsx14("div", { className: "glink-segmented", role: "group", "aria-label": "Status", children: ["all", "open", "closed"].map((value) => /* @__PURE__ */ jsx14(
+              "button",
+              {
+                type: "button",
+                "aria-pressed": filter === value,
+                className: cn(
+                  "glink-segmented-btn",
+                  filter === value && "glink-segmented-btn-active"
+                ),
+                onClick: () => setFilter(value),
+                children: value === "all" ? "All" : value === "open" ? "Open" : "Closed"
+              },
+              value
+            )) }),
+            /* @__PURE__ */ jsx14(
+              "button",
+              {
+                type: "button",
+                className: "glink-icon-btn",
+                "aria-label": "Refresh",
+                title: "Refresh",
+                disabled: loading || checking,
+                onClick: () => void (status ? refresh() : refreshStatus()).catch(() => {
+                }),
+                children: /* @__PURE__ */ jsx14(RotateCcwIcon, { size: 15 })
+              }
+            ),
+            !empty && reportButton
+          ] }),
+          failure && /* @__PURE__ */ jsx14("div", { className: "glink-alert glink-alert-error", role: "alert", children: failure.message }),
+          !loaded && !failure && /* @__PURE__ */ jsx14("div", { className: "glink-empty", role: "status", children: "Loading reports\u2026" }),
+          empty && /* @__PURE__ */ jsxs12("div", { className: "glink-empty", children: [
+            filter === "all" ? "No reports yet." : `No ${filter} reports.`,
+            reportButton
+          ] }),
+          visible.length > 0 && /* @__PURE__ */ jsx14(
+            RequestList,
+            {
+              requests: visible,
+              onSelect: setSelected,
+              showZeroComments: true
+            }
+          ),
+          nextCursor && /* @__PURE__ */ jsx14(
+            "button",
+            {
+              type: "button",
+              className: "glink-btn glink-btn-secondary glink-btn-xs",
+              disabled: loading,
+              onClick: () => void store.fetchRequests({ cursor: nextCursor }).catch(() => {
+              }),
+              children: loading ? "Loading\u2026" : "Load more"
+            }
+          ),
+          extraContent,
+          footer
+        ] }),
+        !onOpenReport && /* @__PURE__ */ jsx14(
+          GlinkReportDialog,
+          {
+            ...dialog,
+            theme,
+            open,
+            onOpenChange: setOpen
+          }
+        )
+      ]
+    }
+  );
+}
+
 export {
+  GLINK_PREPARE_FILE_EXTRA_ACCEPT,
   GlinkProvider,
   useGlink,
   useGlinkStatus,
@@ -5101,6 +5471,7 @@ export {
   GlinkUpdates,
   GlinkEmbed,
   GlinkBugReporter,
-  createGlinkSpotlightCommands
+  createGlinkSpotlightCommands,
+  GlinkMyReports
 };
-//# sourceMappingURL=chunk-VFVW7P3L.js.map
+//# sourceMappingURL=chunk-LPQSJ2PZ.js.map

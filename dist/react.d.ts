@@ -1,15 +1,20 @@
-import { t as GlinkClientOptions, M as GlinkIntakeOptions, s as GlinkClient, a3 as GlinkVisibilityMode, f as GlinkAccountProfile, O as GlinkOAuthPopupResult, a2 as GlinkVerifyStart, a1 as GlinkVerifyConfirm, z as GlinkDesktopAuthConfirmInput, A as GlinkDesktopAuthSession, p as GlinkClaimHandoff, q as GlinkClaimPreview, o as GlinkClaimConfirmResult, W as GlinkStatus, aa as IntakeDigest, j as GlinkChangelog, g as GlinkApiError, N as GlinkListChangelogsOptions, S as GlinkRequestListItem, T as GlinkRequestStatusFilter, x as GlinkCreateRequestInput, y as GlinkCreatedRequest, X as GlinkThread, v as GlinkComment, a0 as GlinkUploadedFile, E as GlinkEmbedKind, I as GlinkEmbedTheme, H as GlinkEmbedPrefill } from './client-Ctx80d0J.js';
-import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-CS_HLSmk.js';
+import { X as GlinkPrepareFile, Z as GlinkRawFileLimits, y as GlinkClientOptions, R as GlinkIntakeOptions, x as GlinkClient, ab as GlinkVisibilityMode, k as GlinkAccountProfile, T as GlinkOAuthPopupResult, aa as GlinkVerifyStart, a9 as GlinkVerifyConfirm, E as GlinkDesktopAuthConfirmInput, F as GlinkDesktopAuthSession, u as GlinkClaimHandoff, v as GlinkClaimPreview, t as GlinkClaimConfirmResult, a2 as GlinkStatus, ai as IntakeDigest, o as GlinkChangelog, l as GlinkApiError, S as GlinkListChangelogsOptions, _ as GlinkRequestListItem, $ as GlinkRequestStatusFilter, C as GlinkCreateRequestInput, D as GlinkCreatedRequest, a3 as GlinkThread, A as GlinkComment, a8 as GlinkUploadedFile, K as GlinkEmbedKind, N as GlinkEmbedTheme, M as GlinkEmbedPrefill } from './client-Bus1Q6Yy.js';
+export { Y as GlinkPrepareFileContext } from './client-Bus1Q6Yy.js';
+import { d as GlinkStore, c as GlinkSnapshot, G as GlinkConnectPopupOptions } from './store-CQiPLhNM.js';
 import * as react from 'react';
 import { ReactNode, ButtonHTMLAttributes, Ref, ReactElement, SVGProps, CSSProperties } from 'react';
 
+interface GlinkFileOptions {
+    prepareFile?: GlinkPrepareFile;
+    maxRawFileBytes?: GlinkRawFileLimits;
+}
 type GlinkThemeMode = "light" | "dark" | "auto";
 interface GlinkReporterDefaults {
     /** Editable Intake contact fields. Ignored for BFF and desktop reports. */
     defaultReporterEmail?: string;
     defaultReporterName?: string;
 }
-interface GlinkProviderProps extends GlinkClientOptions, GlinkReporterDefaults {
+interface GlinkProviderProps extends GlinkClientOptions, GlinkReporterDefaults, GlinkFileOptions {
     intakeKey?: string;
     baseOrigin?: string;
     appSlug?: string;
@@ -40,7 +45,7 @@ interface GlinkProviderProps extends GlinkClientOptions, GlinkReporterDefaults {
     visibilityMode?: GlinkVisibilityMode;
     children: ReactNode;
 }
-declare function GlinkProvider({ intakeKey, defaultReporterEmail, defaultReporterName, baseOrigin, appSlug, currentVersion, lastSeenVersion, reporterTokenStorage, store: externalStore, client, desktopMode, openExternalUrl, baseUrl, fetchImpl, credentials, headers, getHeaders, pollIntervalMs, refreshOnFocus, autoFetch, theme, channel, app, visibilityMode, children, }: GlinkProviderProps): react.JSX.Element;
+declare function GlinkProvider({ intakeKey, prepareFile, maxRawFileBytes, defaultReporterEmail, defaultReporterName, baseOrigin, appSlug, currentVersion, lastSeenVersion, reporterTokenStorage, store: externalStore, client, desktopMode, openExternalUrl, baseUrl, fetchImpl, credentials, headers, getHeaders, pollIntervalMs, refreshOnFocus, autoFetch, theme, channel, app, visibilityMode, children, }: GlinkProviderProps): react.JSX.Element;
 declare function useGlink(): {
     store: GlinkStore;
     client: GlinkClient;
@@ -118,24 +123,27 @@ interface GlinkUploadItem {
     fileType: string;
     fileSize: number;
     previewUrl: string | null;
-    status: "queued" | "uploading" | "ready" | "error";
+    status: "preparing" | "queued" | "uploading" | "uploaded" | "ready" | "error";
     progress: number;
     imageId?: string;
     publicUrl?: string;
     error?: string;
 }
-interface UseGlinkUploadOptions {
+interface UseGlinkUploadOptions extends GlinkFileOptions {
     /** Maximum number of concurrent file uploads. @default 3 */
     maxConcurrent?: number;
 }
 declare function useGlinkUpload(options?: UseGlinkUploadOptions): {
     uploads: GlinkUploadItem[];
     uploading: boolean;
+    flushing: boolean;
     readyImageIds: string[];
     error: string | null;
     uploadFiles: (files: FileList | File[], emailProof?: string) => Promise<GlinkUploadedFile[]>;
-    removeUpload: (localId: string) => void;
+    removeUpload: (id: string) => void;
     clearUploads: () => void;
+    flush: () => Promise<string[]>;
+    prepareFile: GlinkPrepareFile | undefined;
 };
 declare function useGlinkAccount(): {
     glinkAccount: GlinkAccountProfile | null;
@@ -161,7 +169,7 @@ declare function useGlinkAccount(): {
 };
 
 type GlinkDiagnosticsProvider = () => Promise<string | null> | string | null;
-interface GlinkReportDialogProps extends GlinkReporterDefaults {
+interface GlinkReportDialogProps extends GlinkReporterDefaults, GlinkFileOptions {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     defaultCategory?: "bug" | "feature" | "improvement" | (string & {});
@@ -180,7 +188,7 @@ interface GlinkReportDialogProps extends GlinkReporterDefaults {
     theme?: GlinkThemeMode;
     className?: string;
 }
-declare function GlinkReportDialog({ open, onOpenChange, defaultCategory, collectMeta, diagnosticsProvider, diagnosticsTimeoutMs, defaultIncludeDiagnostics, defaultReporterEmail, defaultReporterName, onSubmitted, theme: themeProp, className, }: GlinkReportDialogProps): react.JSX.Element | null;
+declare function GlinkReportDialog({ open, onOpenChange, defaultCategory, collectMeta, diagnosticsProvider, diagnosticsTimeoutMs, defaultIncludeDiagnostics, defaultReporterEmail, defaultReporterName, prepareFile, maxRawFileBytes, onSubmitted, theme: themeProp, className, }: GlinkReportDialogProps): react.JSX.Element | null;
 
 type GlinkBellTab = "changelogs" | "requests";
 type GlinkUpdatesBadgeMode = "dot" | "count" | "none";
@@ -196,7 +204,7 @@ interface GlinkUpdatesTriggerState {
 type GlinkUpdatesTriggerProps = ButtonHTMLAttributes<HTMLButtonElement> & {
     ref: Ref<HTMLButtonElement>;
 };
-interface GlinkNotificationBellProps extends GlinkReporterDefaults {
+interface GlinkNotificationBellProps extends GlinkReporterDefaults, GlinkFileOptions {
     requestsHelpText?: ReactNode;
     defaultOpen?: boolean;
     open?: boolean;
@@ -235,7 +243,7 @@ declare function BellIcon(props: IconProps): react.JSX.Element;
 declare function MegaphoneIcon({ strokeWidth, ...props }: IconProps): react.JSX.Element;
 declare function BugIcon(props: IconProps): react.JSX.Element;
 
-interface GlinkThreadViewProps {
+interface GlinkThreadViewProps extends GlinkFileOptions {
     requestId: string;
     onBack?: () => void;
     className?: string;
@@ -249,9 +257,10 @@ interface GlinkAttachmentPickerProps {
     disabled?: boolean;
     compact?: boolean;
     intake?: boolean;
+    prepareFile?: GlinkPrepareFile;
     className?: string;
 }
-declare function GlinkAttachmentPicker({ uploads, onAddFiles, onRemove, disabled, compact, intake, className, }: GlinkAttachmentPickerProps): react.JSX.Element;
+declare function GlinkAttachmentPicker({ uploads, onAddFiles, onRemove, disabled, compact, intake, prepareFile, className, }: GlinkAttachmentPickerProps): react.JSX.Element;
 
 interface GlinkClaimModalProps {
     open: boolean;
@@ -263,7 +272,7 @@ interface GlinkClaimModalProps {
 }
 declare function GlinkClaimModal(props: GlinkClaimModalProps): react.JSX.Element | null;
 
-interface GlinkEmbedProps {
+interface GlinkEmbedProps extends GlinkFileOptions {
     kind: GlinkEmbedKind;
     /** Glink username (required when `authenticated` is false). */
     username?: string;
@@ -326,7 +335,7 @@ interface GlinkEmbedProps {
      */
     onCreated?: (requestId: string) => void;
 }
-declare function GlinkEmbed({ kind, username, projectSlug, baseUrl, slug, versionFrom, versionTo, theme, backgroundColor, token, activationId, channel: channelProp, app: appProp, mode: modeProp, switcher, prefill, authenticated, title, minHeight, maxHeight, autoResize, sandbox: sandboxProp, className, style, onResize, onLoad, onError, onCreated, }: GlinkEmbedProps): react.JSX.Element;
+declare function GlinkEmbed({ kind, username, projectSlug, baseUrl, slug, versionFrom, versionTo, theme, backgroundColor, token, activationId, channel: channelProp, app: appProp, mode: modeProp, switcher, prefill, prepareFile, maxRawFileBytes, authenticated, title, minHeight, maxHeight, autoResize, sandbox: sandboxProp, className, style, onResize, onLoad, onError, onCreated, }: GlinkEmbedProps): react.JSX.Element;
 
 type GlinkBugReporterKind = "bug" | "feedback";
 interface GlinkBugReporterTriggerState {
@@ -335,7 +344,7 @@ interface GlinkBugReporterTriggerState {
 type GlinkBugReporterTriggerProps = ButtonHTMLAttributes<HTMLButtonElement> & {
     ref: Ref<HTMLButtonElement>;
 };
-interface GlinkBugReporterProps {
+interface GlinkBugReporterProps extends GlinkFileOptions {
     /** Glink username that owns the project. */
     username: string;
     /** Glink project slug. */
@@ -368,7 +377,7 @@ interface GlinkBugReporterProps {
  * Trigger button + modal with the public Glink request form embedded.
  * Talks to Glink directly: no `<GlinkProvider>` and no `/api/glink/*` BFF needed.
  */
-declare function GlinkBugReporter({ username, projectSlug, baseUrl, kind, prefill, theme: themeProp, defaultOpen, open: openProp, onOpenChange, onCreated, closeOnCreated, label, trigger, height, className, dialogClassName, onError, }: GlinkBugReporterProps): react.JSX.Element;
+declare function GlinkBugReporter({ username, projectSlug, baseUrl, kind, prefill, prepareFile, maxRawFileBytes, theme: themeProp, defaultOpen, open: openProp, onOpenChange, onCreated, closeOnCreated, label, trigger, height, className, dialogClassName, onError, }: GlinkBugReporterProps): react.JSX.Element;
 
 interface GlinkSpotlightCommandItem {
     readonly id: string;
@@ -401,4 +410,16 @@ interface GlinkDesktopAuthPanelProps {
 }
 declare function GlinkDesktopAuthPanel({ initialEmail, onAuthenticated, }: GlinkDesktopAuthPanelProps): react.JSX.Element;
 
-export { BellIcon, BugIcon, type CreateGlinkSpotlightCommandsOptions, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkBugReporter, type GlinkBugReporterKind, type GlinkBugReporterProps, type GlinkBugReporterTriggerProps, type GlinkBugReporterTriggerState, GlinkClaimModal, type GlinkClaimModalProps, GlinkDesktopAuthPanel, type GlinkDesktopAuthPanelProps, type GlinkDiagnosticsProvider, GlinkDigestView, GlinkEmbed, type GlinkEmbedProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkProvider, type GlinkProviderProps, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, GlinkUpdates, type GlinkUpdatesBadgeMode, type GlinkUpdatesPlacement, type GlinkUpdatesPresentation, type GlinkUpdatesProps, type GlinkUpdatesTriggerProps, type GlinkUpdatesTriggerState, type GlinkUploadItem, MegaphoneIcon, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };
+declare const GLINK_PREPARE_FILE_EXTRA_ACCEPT: readonly ["video/quicktime", ".mov", ".m4v", ".mkv", "image/heic", ".heic", "image/heif", ".heif", "image/tiff", ".tif", ".tiff", "image/bmp", ".bmp"];
+
+interface GlinkMyReportsProps extends Omit<GlinkReportDialogProps, "open" | "onOpenChange" | "onSubmitted"> {
+    showHeader?: boolean;
+    showReportButton?: boolean;
+    requestsHelpText?: ReactNode;
+    onOpenReport?: (category?: string) => void;
+    extraContent?: ReactNode;
+    footer?: ReactNode;
+}
+declare function GlinkMyReports({ className, theme, showHeader, showReportButton, requestsHelpText, onOpenReport, extraContent, footer, ...dialog }: GlinkMyReportsProps): react.JSX.Element;
+
+export { BellIcon, BugIcon, type CreateGlinkSpotlightCommandsOptions, GLINK_PREPARE_FILE_EXTRA_ACCEPT, GlinkAttachmentPicker, type GlinkAttachmentPickerProps, type GlinkBellTab, GlinkBugReporter, type GlinkBugReporterKind, type GlinkBugReporterProps, type GlinkBugReporterTriggerProps, type GlinkBugReporterTriggerState, GlinkClaimModal, type GlinkClaimModalProps, GlinkDesktopAuthPanel, type GlinkDesktopAuthPanelProps, type GlinkDiagnosticsProvider, GlinkDigestView, GlinkEmbed, type GlinkEmbedProps, GlinkMyReports, type GlinkMyReportsProps, GlinkNotificationBell, type GlinkNotificationBellProps, GlinkPrepareFile, GlinkProvider, type GlinkProviderProps, GlinkRawFileLimits, GlinkReportDialog, type GlinkReportDialogProps, type GlinkSpotlightCommandItem, type GlinkThemeMode, GlinkThreadView, type GlinkThreadViewProps, GlinkUpdates, type GlinkUpdatesBadgeMode, type GlinkUpdatesPlacement, type GlinkUpdatesPresentation, type GlinkUpdatesProps, type GlinkUpdatesTriggerProps, type GlinkUpdatesTriggerState, type GlinkUploadItem, MegaphoneIcon, type UseGlinkUploadOptions, createGlinkSpotlightCommands, useGlink, useGlinkAccount, useGlinkBell, useGlinkChangelogs, useGlinkRequests, useGlinkStatus, useGlinkThread, useGlinkUpload };

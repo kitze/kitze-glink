@@ -1,11 +1,13 @@
 import {
+  GLINK_ALLOWED_UPLOAD_TYPES,
   GlinkApiError,
   createGlinkClient,
   isAllowedRemoteUrl,
   isDesktopClient,
+  isGlinkVideoMime,
   validateGlinkScopeToken,
   validateGlinkVisibilityMode
-} from "./chunk-QKUN5YQ7.js";
+} from "./chunk-X7BO7Q6X.js";
 
 // src/core/store.ts
 function toApiError(err) {
@@ -2063,12 +2065,21 @@ function sanitizeIntakeMeta(input, currentVersion) {
   }
   return meta;
 }
-var GLINK_INTAKE_MAX_BYTES = 5 * 1024 * 1024;
+var GLINK_INTAKE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+var GLINK_INTAKE_MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+var GLINK_INTAKE_MAX_FILES = 5;
+var GLINK_INTAKE_MAX_BYTES = GLINK_INTAKE_MAX_IMAGE_BYTES;
+var GLINK_INTAKE_UPLOAD_TYPES = GLINK_ALLOWED_UPLOAD_TYPES.filter((type) => type !== "video/quicktime");
 function validateIntakeFile(file) {
-  if (!file.size || file.size > GLINK_INTAKE_MAX_BYTES) {
-    throw new Error("Choose a nonempty file up to 5 MiB.");
+  const video = isGlinkVideoMime(file.type);
+  const max = video ? GLINK_INTAKE_MAX_VIDEO_BYTES : GLINK_INTAKE_MAX_IMAGE_BYTES;
+  if (!file.size) throw new Error("File is empty.");
+  if (file.size > max) {
+    throw new Error(
+      `${video ? "Video" : "Image"} exceeds ${max / 1024 ** 2} MiB limit.`
+    );
   }
-  if (file.type && file.type !== "application/octet-stream" && !/^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm))$/i.test(file.type)) {
+  if (!GLINK_INTAKE_UPLOAD_TYPES.includes(file.type.toLowerCase())) {
     throw new Error("Choose PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM.");
   }
 }
@@ -2260,7 +2271,7 @@ function createGlinkIntakeClient(options) {
       return (await send("/attachments/" + pathId(id), { signal })).blob();
     },
     async createReport(report, signal) {
-      if (report.title.length > 200 || report.content.length > 1e4 || (report.attachmentIds?.length ?? 0) > 5) {
+      if (report.title.length > 200 || report.content.length > 1e4 || (report.attachmentIds?.length ?? 0) > GLINK_INTAKE_MAX_FILES) {
         throw new Error("Report exceeds Intake limits.");
       }
       const meta = report.meta || currentVersion ? sanitizeIntakeMeta(report.meta, currentVersion) : void 0;
@@ -2291,7 +2302,7 @@ function createGlinkIntakeClient(options) {
       });
     },
     async addComment(id, text, attachmentIds = [], signal) {
-      if (text.length > 4e3 || attachmentIds.length > 5)
+      if (text.length > 4e3 || attachmentIds.length > GLINK_INTAKE_MAX_FILES)
         throw new Error("Reply exceeds Intake limits.");
       return json(
         `/reports/${pathId(id)}/comments`,
@@ -2317,8 +2328,12 @@ export {
   solveGlinkPow,
   intakeChannel,
   sanitizeIntakeMeta,
+  GLINK_INTAKE_MAX_IMAGE_BYTES,
+  GLINK_INTAKE_MAX_VIDEO_BYTES,
+  GLINK_INTAKE_MAX_FILES,
   GLINK_INTAKE_MAX_BYTES,
+  GLINK_INTAKE_UPLOAD_TYPES,
   validateIntakeFile,
   createGlinkIntakeClient
 };
-//# sourceMappingURL=chunk-3DXEXL6R.js.map
+//# sourceMappingURL=chunk-UCLSWF56.js.map

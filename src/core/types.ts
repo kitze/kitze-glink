@@ -390,3 +390,21 @@ export class GlinkApiError extends Error {
     this.details = details;
   }
 }
+
+export interface GlinkPrepareFileContext {
+  signal: AbortSignal;
+  maxBytes: number;
+  allowedMimeTypes: readonly string[];
+  intake: boolean;
+  onProgress: (progress: number) => void;
+}
+
+export type GlinkPrepareFile = (
+  file: File,
+  context: GlinkPrepareFileContext,
+) => Promise<File> | File;
+
+export interface GlinkRawFileLimits {
+  image?: number;
+  video?: number;
+}

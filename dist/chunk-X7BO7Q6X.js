@@ -192,6 +192,8 @@ var GLINK_ALLOWED_UPLOAD_TYPES = [
 ];
 var GLINK_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 var GLINK_MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+var GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES = 50 * 1024 * 1024;
+var GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES = 500 * 1024 * 1024;
 var IMAGE_TYPE_SET = new Set(GLINK_ALLOWED_IMAGE_TYPES);
 var VIDEO_TYPE_SET = new Set(GLINK_ALLOWED_VIDEO_TYPES);
 function isGlinkImageMime(mimeType) {
@@ -621,6 +623,8 @@ export {
   GLINK_ALLOWED_UPLOAD_TYPES,
   GLINK_MAX_IMAGE_BYTES,
   GLINK_MAX_VIDEO_BYTES,
+  GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
+  GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES,
   isGlinkImageMime,
   isGlinkVideoMime,
   validateGlinkUploadFile,
@@ -629,4 +633,4 @@ export {
   createGlinkClient,
   isDesktopClient
 };
-//# sourceMappingURL=chunk-QKUN5YQ7.js.map
+//# sourceMappingURL=chunk-X7BO7Q6X.js.map

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildGlinkEmbedUrl,
   GlinkBugReporter,
+  type GlinkPrepareFile,
   GlinkEmbed,
 } from "../../index.js";
 
@@ -397,4 +398,43 @@ describe("<GlinkBugReporter />", () => {
     expect(screen.getByText(/Invalid Glink embed baseUrl/)).toBeInTheDocument();
     expect(onError).toHaveBeenCalled();
   });
+});
+
+it("only prepares media requested by the pinned public form and cancels on close", async () => {
+  const prepareFile = vi.fn<GlinkPrepareFile>((file, context) => {
+    context.onProgress(2);
+    return file;
+  });
+  const view = render(
+    <GlinkBugReporter
+      defaultOpen
+      username="kitze"
+      projectSlug="demo"
+      prepareFile={prepareFile}
+    />,
+  );
+  const iframe = (await screen.findByTitle("Report bug")) as HTMLIFrameElement;
+  const post = vi
+    .spyOn(iframe.contentWindow!, "postMessage")
+    .mockImplementation(() => {});
+  const file = new File(["x"], "demo.mp4", { type: "video/mp4" });
+  const data = { type: "glink:prepare-file", id: "a", file };
+  postFromIframe(iframe, data, "https://other.invalid");
+  window.dispatchEvent(
+    new MessageEvent("message", { origin: EMBED_ORIGIN, data, source: window }),
+  );
+  expect(prepareFile).not.toHaveBeenCalled();
+  await act(async () => postFromIframe(iframe, data));
+  expect(post).toHaveBeenCalledWith(
+    { type: "glink:file-progress", id: "a", progress: 1 },
+    EMBED_ORIGIN,
+  );
+  expect(post).toHaveBeenCalledWith(
+    { type: "glink:file-prepared", id: "a", file },
+    EMBED_ORIGIN,
+  );
+  prepareFile.mockImplementation(() => new Promise(() => {}));
+  postFromIframe(iframe, data);
+  view.unmount();
+  expect(prepareFile.mock.calls[1]![1].signal.aborted).toBe(true);
 });

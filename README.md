@@ -184,7 +184,7 @@ Import the self-contained stylesheet once in your app entry (supports light, dar
 import "@kitze/glink/styles.css";
 ```
 
-## Direct reporting with Intake v1 (0.3.1)
+## Direct reporting with Intake v1 (0.4.0)
 
 Use a public project intake key in a secure context (HTTPS or localhost). No account, host credentials or email verification is required. Set the key on the provider to use the same bell, report dialog and threads without a BFF.
 
@@ -213,10 +213,62 @@ Each field follows account changes, including sign-out, until the user edits or 
 - `baseOrigin` defaults to `https://glink.so`. Use a project intake key only. Direct mode omits cookies, ignores BFF headers and rejects redirects.
 - A 256-bit random reporter token gives access to this installation's private reports. Losing it loses access to unclaimed reports. Browser storage is readable by scripts on your origin. In Electron, pass a stable `reporterTokenStorage` adapter backed by main-process `safeStorage` and an `openExternalUrl` callback. Its `get()` returns the stored string, or `null` or `undefined` for a new installation. Its `set(token)` persists the string. Both can be async. Throw on storage errors. Never log tokens or claim links.
 - Email is optional. Anyone who can read that inbox can claim the emailed report. The in-app link works once for one hour. Reissue it in the thread. Reports remain accessible after claiming.
-- Files stay local until submission. Attach up to five PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM files, each up to 5 MiB. The client solves a fresh Web Crypto challenge per upload and per report. Private attachment bytes are fetched by ID using both headers.
+- Files stay local until submission. Attach up to five files per report. PNG, JPEG, GIF, WebP and AVIF images can be up to 10 MiB each. MP4 and WebM videos can be up to 25 MiB each. The client solves a fresh Web Crypto challenge per upload and per report. Private attachment bytes are fetched by ID using both headers.
 - Status, list and digest always send a channel. Stable includes stable releases only. Beta also includes stable. Alpha includes all three. The server also accepts aliases such as `production`, `rc` and `nightly`, `all` for every release, and custom channel slugs. It applies release classification and version ordering. Use `appSlug` to scope all three calls.
 - With `currentVersion`, the provider records the first installed version per channel and app at startup. An upgrade digest survives reloads until **Mark all read** or **Dismiss**. If the digest has no changes, the bell shows the channel release list, including any newer releases. Supply `lastSeenVersion` only if your host manages the previous version itself.
-- The provider seeds unread cursors from the first status response. Opening the bell never clears unread counts. Use **Mark all read** for releases or **Mark replies read** for owner replies. Intake has no per-item read mutations, close/reopen or BFF account actions.
+- The provider seeds unread cursors from the first status response. Opening the bell never clears unread counts. Use **Mark all read** for releases or **Mark replies read** for owner replies. Opening a thread acknowledges its replies locally. Intake has no server-side per-item read mutations, close/reopen or BFF account actions.
+
+### Attachments and preparation
+
+Drop images or videos anywhere on the report dialog, paste a screenshot from any field, or use the file picker. Plain text pastes normally. The title receives focus on open. Submit waits for preparation and uploads.
+
+| Mode | Image | Video | Files per report |
+| --- | --- | --- | --- |
+| Intake | 10 MiB | 25 MiB | 5 |
+| External BFF | 10 MiB | 100 MiB | Host policy |
+
+Without a hook, the browser uses Canvas to resize and re-encode images, stripping EXIF. Fitting GIFs stay animated. If decoding or Canvas is unavailable, the original file goes through final validation. Videos require a host converter for transcoding.
+
+Supply a synchronous or async `prepareFile` on the provider or override it on the dialog, Bell, Updates or My Reports. The hook replaces Canvas for every file. For example, with a host-provided video encoder:
+
+```tsx
+import type { GlinkPrepareFile } from "@kitze/glink";
+
+const prepareFile: GlinkPrepareFile = async (file, context) => {
+  if (!file.type.startsWith("video/") && !/\.(mov|m4v|mkv|mp4|webm)$/i.test(file.name)) {
+    return file;
+  }
+  return encodeMp4(file, {
+    maxBytes: context.maxBytes,
+    signal: context.signal,
+    onProgress: context.onProgress,
+  });
+};
+```
+
+Return a `File` with its final name and MIME type. The hook runs before final MIME and size checks, so a 200 MiB MOV can become a 4 MiB MP4. `maxBytes` uses the mode and input kind, including filename extensions for missing MIME types. Check `context.intake` and `context.allowedMimeTypes` when choosing an output format. Report progress from 0 to 1. Removing a file, closing the dialog or unmounting aborts the signal. Cancellation is silent. Other errors appear on the file.
+
+Raw input limits default to 50 MiB per image and 250 MiB per video, or 500 MiB per video with a hook. Override either ceiling in bytes with `maxRawFileBytes={{ video: 300 * 1024 ** 2 }}`. The picker adds the formats in `GLINK_PREPARE_FILE_EXTRA_ACCEPT` when a hook is configured. Intake still requires MP4 or WebM for the final video.
+
+### My reports in Settings
+
+Mount the inline section under the same provider as the Bell. Both share replies and unread state. Intake uses the existing reporter token and offers a one-hour claim link inside each unclaimed thread. Desktop users see the sign-in panel when needed.
+
+```tsx
+import { GlinkMyReports, GlinkNotificationBell, GlinkProvider } from "@kitze/glink/react";
+
+<GlinkProvider intakeKey={publicIntakeKey} prepareFile={prepareFile}>
+  <GlinkNotificationBell />
+  <GlinkMyReports
+    defaultCategory="bug"
+    defaultReporterEmail={user?.email}
+    extraContent={<LegacyReports />}
+    footer={<SupportLink />}
+  />
+</GlinkProvider>
+```
+
+All, Open and Closed filter the loaded reports locally. Load more appends the next page. Use `showHeader={false}` or `showReportButton={false}` to hide the built-in controls. `requestsHelpText` appears above the filters. `extraContent` and `footer` appear below the list. The report button forwards contact, diagnostics, metadata and attachment settings to the dialog. Supply `onOpenReport` to open your own composer.
 
 ### Intake without React
 
@@ -254,6 +306,8 @@ import "@kitze/glink/styles.css";
 ```
 
 Optional: `prefill={{ title, description, category, env, guestEmail }}`, `theme`, `baseUrl`, `kind="feedback"`, `trigger`, `closeOnCreated`. Inline form without the modal: `<GlinkEmbed kind="bug" username="kitze" projectSlug="sizzy" onCreated={...} />`.
+
+The public form owns its file inputs. Using `prepareFile` or `maxRawFileBytes` on `GlinkBugReporter` requires a compatible hosted form that sends `glink:prepare-file` with an `id` and `file` or `glink:cancel-file` with the same `id`. Only the configured iframe and origin can request preparation. The host replies with `glink:file-progress`, `glink:file-prepared` or `glink:file-error` using External limits.
 
 ## Quick Start: Notification Bell + Spotlight Reporter
 
@@ -525,7 +579,7 @@ export function SizzyToolbar() {
 - `@kitze/glink` - Core + Desktop + React re-exports
 - `@kitze/glink/core` - `createGlinkClient`, `GlinkStore`, `createGlinkStore`, `buildGlinkEmbedUrl` (`buildEmbedUrl`), `buildWidgetScriptTag`, `mountGlinkWidget`, `validateGlinkScopeToken`, `validateGlinkUploadFile`, `GlinkApiError`, and full wire types (zero React dependency)
 - `@kitze/glink/desktop` - `createDesktopGlinkClient`, `isDesktopClient`, `createMemoryTokenStorage`, `createLocalStorageTokenStorage`, and desktop contract types (zero React dependency)
-- `@kitze/glink/react` - `GlinkProvider`, hooks (`useGlink`, `useGlinkStatus`, `useGlinkBell`, `useGlinkChangelogs`, `useGlinkRequests`, `useGlinkThread`, `useGlinkUpload`, `useGlinkAccount`), components (`GlinkNotificationBell`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`), and `createGlinkSpotlightCommands`
+- `@kitze/glink/react` - `GlinkProvider`, hooks (`useGlink`, `useGlinkStatus`, `useGlinkBell`, `useGlinkChangelogs`, `useGlinkRequests`, `useGlinkThread`, `useGlinkUpload`, `useGlinkAccount`), components (`GlinkNotificationBell`, `GlinkMyReports`, `GlinkReportDialog`, `GlinkThreadView`, `GlinkAttachmentPicker`, `GlinkClaimModal`, `GlinkEmbed`), and `createGlinkSpotlightCommands`
 - `@kitze/glink/styles.css` - Themeable stylesheet using `--glink-*` CSS custom properties
 
 ## License

@@ -20,7 +20,8 @@ import type {
   GlinkEmbedTheme,
   GlinkVisibilityMode,
 } from "../core/types.js";
-import { useOptionalGlinkContext } from "./context.js";
+import { cancelled, prepareAttachment } from "./composer.js";
+import { useOptionalGlinkContext, type GlinkFileOptions } from "./context.js";
 import { cn } from "./utils.js";
 
 const DEFAULT_SANDBOX = "allow-scripts allow-forms allow-popups";
@@ -28,7 +29,7 @@ const CROSS_ORIGIN_FORM_SANDBOX = `${DEFAULT_SANDBOX} allow-same-origin`;
 const NOOP_SUBSCRIBE = () => () => {};
 const NULL_SNAPSHOT = () => null;
 
-export interface GlinkEmbedProps {
+export interface GlinkEmbedProps extends GlinkFileOptions {
   kind: GlinkEmbedKind;
   /** Glink username (required when `authenticated` is false). */
   username?: string;
@@ -109,6 +110,8 @@ export function GlinkEmbed({
   mode: modeProp,
   switcher,
   prefill,
+  prepareFile,
+  maxRawFileBytes,
   authenticated = false,
   title,
   minHeight = 360,
@@ -183,7 +186,10 @@ export function GlinkEmbed({
     [baseUrl],
   );
 
-  const directResult = useMemo<{ url: string | null; error: Error | null }>(() => {
+  const directResult = useMemo<{
+    url: string | null;
+    error: Error | null;
+  }>(() => {
     if (authenticated) return { url: null, error: null };
     if (!username?.trim() || !projectSlug?.trim()) {
       return {
@@ -384,9 +390,7 @@ export function GlinkEmbed({
 
   // Keep height clamped if minHeight/maxHeight props change
   useEffect(() => {
-    setHeight((prev) =>
-      Math.min(safeMaxHeight, Math.max(safeMinHeight, prev)),
-    );
+    setHeight((prev) => Math.min(safeMaxHeight, Math.max(safeMinHeight, prev)));
   }, [safeMinHeight, safeMaxHeight]);
 
   const expectedOrigin = useMemo(
@@ -406,6 +410,73 @@ export function GlinkEmbed({
     }
     return DEFAULT_SANDBOX;
   }, [sandboxProp, kind, expectedOrigin]);
+
+  // Hosted request forms own their file inputs. Only the pinned frame may
+  // request preparation, and the callback itself never crosses origins.
+  useEffect(() => {
+    if (!isRequestForm || !expectedOrigin || (!prepareFile && !maxRawFileBytes))
+      return;
+    const pending = new Map<string, AbortController>();
+    const handleFile = async (event: MessageEvent) => {
+      const frame = iframeRef.current?.contentWindow;
+      if (!frame || event.source !== frame || event.origin !== expectedOrigin)
+        return;
+      const { type, id, file } = event.data ?? {};
+      if (typeof id !== "string" || !id) return;
+      if (type === "glink:cancel-file") {
+        pending.get(id)?.abort();
+        return;
+      }
+      if (
+        type !== "glink:prepare-file" ||
+        !(file instanceof File) ||
+        pending.has(id)
+      )
+        return;
+      const controller = new AbortController();
+      pending.set(id, controller);
+      const { signal } = controller;
+      try {
+        const output = await prepareAttachment(
+          file,
+          { prepareFile, maxRawFileBytes },
+          false,
+          signal,
+          (progress) => {
+            if (pending.get(id) === controller)
+              frame.postMessage(
+                { type: "glink:file-progress", id, progress },
+                expectedOrigin,
+              );
+          },
+        );
+        if (!signal.aborted)
+          frame.postMessage(
+            { type: "glink:file-prepared", id, file: output },
+            expectedOrigin,
+          );
+      } catch (error) {
+        if (!cancelled(error, signal))
+          frame.postMessage(
+            { type: "glink:file-error", id, error: "Could not prepare file." },
+            expectedOrigin,
+          );
+      } finally {
+        pending.delete(id);
+      }
+    };
+    window.addEventListener("message", handleFile);
+    return () => {
+      window.removeEventListener("message", handleFile);
+      for (const controller of pending.values()) controller.abort();
+    };
+  }, [
+    isRequestForm,
+    expectedOrigin,
+    resolvedUrl,
+    prepareFile,
+    maxRawFileBytes,
+  ]);
 
   useEffect(() => {
     if ((!autoResize && !isRequestForm) || !expectedOrigin) return;
@@ -459,7 +530,12 @@ export function GlinkEmbed({
 
   if (error) {
     return (
-      <div className={cn("glink-embed-frame glink-alert glink-alert-error", className)}>
+      <div
+        className={cn(
+          "glink-embed-frame glink-alert glink-alert-error",
+          className,
+        )}
+      >
         {error}
       </div>
     );

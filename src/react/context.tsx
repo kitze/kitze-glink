@@ -21,6 +21,9 @@ import {
   type GlinkStoreOptions,
 } from "../core/store.js";
 import type {
+  GlinkPrepareFile,
+  GlinkRawFileLimits,
+  GlinkUploadedFile,
   GlinkCreateRequestInput,
   GlinkDesktopAuthConfirmInput,
   GlinkListChangelogsOptions,
@@ -29,7 +32,22 @@ import type {
 } from "../core/types.js";
 
 import { createIntakeAdapter } from "../core/intake-adapter.js";
-import type { GlinkIntakeOptions } from "../core/intake.js";
+import { cancelled, prepareAttachment } from "./composer.js";
+import {
+  GLINK_INTAKE_MAX_FILES,
+  type GlinkIntakeOptions,
+} from "../core/intake.js";
+
+export type {
+  GlinkPrepareFile,
+  GlinkPrepareFileContext,
+  GlinkRawFileLimits,
+} from "../core/types.js";
+
+export interface GlinkFileOptions {
+  prepareFile?: GlinkPrepareFile;
+  maxRawFileBytes?: GlinkRawFileLimits;
+}
 
 export type GlinkThemeMode = "light" | "dark" | "auto";
 
@@ -39,7 +57,7 @@ export interface GlinkReporterDefaults {
   defaultReporterName?: string;
 }
 
-interface GlinkContextValue extends GlinkReporterDefaults {
+interface GlinkContextValue extends GlinkReporterDefaults, GlinkFileOptions {
   store: GlinkStore;
   theme: GlinkThemeMode;
   autoFetch: boolean;
@@ -49,7 +67,7 @@ const GlinkContext = createContext<GlinkContextValue | null>(null);
 const pendingDestroyStores = new WeakSet<GlinkStore>();
 
 export interface GlinkProviderProps
-  extends GlinkClientOptions, GlinkReporterDefaults {
+  extends GlinkClientOptions, GlinkReporterDefaults, GlinkFileOptions {
   intakeKey?: string;
   baseOrigin?: string;
   appSlug?: string;
@@ -83,6 +101,8 @@ export interface GlinkProviderProps
 
 export function GlinkProvider({
   intakeKey,
+  prepareFile,
+  maxRawFileBytes,
   defaultReporterEmail,
   defaultReporterName,
   baseOrigin,
@@ -222,12 +242,16 @@ export function GlinkProvider({
       store,
       theme,
       autoFetch,
+      prepareFile,
+      maxRawFileBytes,
       ...(direct && { defaultReporterEmail, defaultReporterName }),
     }),
     [
       store,
       theme,
       autoFetch,
+      prepareFile,
+      maxRawFileBytes,
       direct,
       defaultReporterEmail,
       defaultReporterName,
@@ -406,7 +430,13 @@ export function useGlinkThread(id: string | null) {
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    void store.openThread(id, { signal: controller.signal }).catch(() => {});
+    void store
+      .openThread(id, { signal: controller.signal })
+      .then((thread) => {
+        if (!controller.signal.aborted && thread.unread)
+          return store.markRequestRead(id);
+      })
+      .catch(() => {});
     return () => {
       controller.abort();
     };
@@ -467,304 +497,287 @@ export interface GlinkUploadItem {
   fileType: string;
   fileSize: number;
   previewUrl: string | null;
-  status: "queued" | "uploading" | "ready" | "error";
+  status: "preparing" | "queued" | "uploading" | "uploaded" | "ready" | "error";
   progress: number;
   imageId?: string;
   publicUrl?: string;
   error?: string;
 }
 
-export interface UseGlinkUploadOptions {
+export interface UseGlinkUploadOptions extends GlinkFileOptions {
   /** Maximum number of concurrent file uploads. @default 3 */
   maxConcurrent?: number;
 }
 
-interface QueuedUploadTask {
-  localId: string;
-  run: () => void;
-  cancel: () => void;
+interface UploadTask {
+  controller: AbortController;
+  item: GlinkUploadItem;
+  staged?: File;
+  start?: () => void;
 }
 
-const DEFAULT_UPLOAD_CONCURRENCY = 3;
-
 export function useGlinkUpload(options?: UseGlinkUploadOptions) {
-  const { store } = useGlink();
-  const maxConcurrent = Math.max(
-    1,
-    Math.floor(options?.maxConcurrent ?? DEFAULT_UPLOAD_CONCURRENCY),
-  );
-  const [uploads, setUploads] = useState<GlinkUploadItem[]>([]);
-  const previewUrlsRef = useRef<Set<string>>(new Set());
-  const activeUploadIdsRef = useRef<Set<string>>(new Set());
-  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
-  const inFlightCountRef = useRef(0);
-  const pendingQueueRef = useRef<QueuedUploadTask[]>([]);
-  const uploadSeqRef = useRef(0);
+  return useUploadQueue(options, false);
+}
 
-  const pumpQueue = useCallback(() => {
-    while (
-      inFlightCountRef.current < maxConcurrent &&
-      pendingQueueRef.current.length > 0
-    ) {
-      const next = pendingQueueRef.current.shift()!;
-      if (!activeUploadIdsRef.current.has(next.localId)) {
-        next.cancel();
-        continue;
-      }
-      inFlightCountRef.current++;
-      next.run();
+export function useComposerUploads(options: GlinkFileOptions) {
+  return useUploadQueue(options, true);
+}
+
+function useUploadQueue(
+  options: UseGlinkUploadOptions = {},
+  composer: boolean,
+) {
+  const { store, prepareFile, maxRawFileBytes } = useGlinkContext();
+  const prepare = options.prepareFile ?? prepareFile;
+  const rawLimits = useMemo(
+    () => ({ ...maxRawFileBytes, ...options.maxRawFileBytes }),
+    [maxRawFileBytes, options.maxRawFileBytes],
+  );
+  const intake = store.client.intake;
+  const stagedIntake = composer ? intake : undefined;
+  const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 3));
+  const tasks = useRef(new Map<string, UploadTask>());
+  const sequence = useRef(0);
+  const active = useRef(0);
+  const [uploads, setUploads] = useState<GlinkUploadItem[]>([]);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [flushing, setFlushing] = useState(false);
+
+  const sync = useCallback(() => {
+    setUploads(Array.from(tasks.current.values(), (task) => task.item));
+  }, []);
+  const update = useCallback(
+    (task: UploadTask, patch: Partial<GlinkUploadItem>) => {
+      if (task.controller.signal.aborted) return;
+      task.item = { ...task.item, ...patch };
+      sync();
+    },
+    [sync],
+  );
+
+  const pump = useCallback(() => {
+    for (const task of tasks.current.values()) {
+      if (active.current >= maxConcurrent) return;
+      if (!task.start) continue;
+      const start = task.start;
+      delete task.start;
+      start();
     }
   }, [maxConcurrent]);
 
-  useEffect(() => {
-    return () => {
-      activeUploadIdsRef.current.clear();
-      for (const task of pendingQueueRef.current) {
-        task.cancel();
-      }
-      pendingQueueRef.current = [];
-      for (const controller of abortControllersRef.current.values()) {
-        controller.abort();
-      }
-      abortControllersRef.current.clear();
-      for (const url of previewUrlsRef.current) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // Ignore environments without revokeObjectURL
-        }
-      }
-      previewUrlsRef.current.clear();
-    };
+  const discard = useCallback((task: UploadTask) => {
+    tasks.current.delete(task.item.localId);
+    task.controller.abort();
+    if (task.item.previewUrl) URL.revokeObjectURL?.(task.item.previewUrl);
   }, []);
+  const reset = useCallback(() => {
+    for (const task of tasks.current.values()) discard(task);
+  }, [discard]);
+  useEffect(() => reset, [reset]);
+
+  const removeUpload = useCallback(
+    (id: string) => {
+      const task = tasks.current.get(id);
+      if (task) discard(task);
+      setSelectionError(null);
+      sync();
+      pump();
+    },
+    [discard, sync, pump],
+  );
+
+  const clearUploads = useCallback(() => {
+    reset();
+    setSelectionError(null);
+    setFlushing(false);
+    sync();
+  }, [reset, sync]);
 
   const uploadFiles = useCallback(
     async (files: FileList | File[], emailProof?: string) => {
       const list = Array.from(files);
-      if (list.length === 0) return [];
-
+      if (stagedIntake && tasks.current.size + list.length > GLINK_INTAKE_MAX_FILES) {
+        setSelectionError(`Choose up to ${GLINK_INTAKE_MAX_FILES} files.`);
+        return [];
+      }
+      setSelectionError(null);
       const proof = emailProof ?? store.getValidEmailProof() ?? undefined;
-
-      const entries = list.map((file) => {
-        const localId = `up-${Date.now()}-${++uploadSeqRef.current}-${Math.random().toString(36).slice(2, 6)}`;
-        activeUploadIdsRef.current.add(localId);
-        return { localId, file };
+      const batch = list.map((file) => {
+        const localId = `up-${++sequence.current}`;
+        const task: UploadTask = {
+          controller: new AbortController(),
+          item: {
+            localId,
+            fileName: file.name || "attachment",
+            fileType: file.type,
+            fileSize: file.size,
+            previewUrl: null,
+            status: "preparing",
+            progress: 0,
+          },
+        };
+        tasks.current.set(localId, task);
+        return { file, task };
       });
+      sync();
 
-      setUploads((prev) => [
-        ...prev,
-        ...entries.map(({ localId, file }) => ({
-          localId,
-          fileName: file.name || "attachment",
-          fileType: file.type,
-          fileSize: file.size,
-          previewUrl: null,
-          status: "queued" as const,
-          progress: 0,
-        })),
-      ]);
-
-      const promises = entries.map(
-        ({ localId, file }) =>
-          new Promise<
-            Awaited<ReturnType<GlinkClient["uploadFile"]>> | null
-          >((resolve) => {
-            const finishNull = () => resolve(null);
-
-            const run = () => {
-              if (!activeUploadIdsRef.current.has(localId)) {
-                inFlightCountRef.current = Math.max(
-                  0,
-                  inFlightCountRef.current - 1,
-                );
-                resolve(null);
-                pumpQueue();
-                return;
-              }
-
-              let previewUrl: string | null = null;
-              if (
-                typeof URL !== "undefined" &&
-                typeof URL.createObjectURL === "function" &&
-                isGlinkImageMime(file.type)
-              ) {
-                previewUrl = URL.createObjectURL(file);
-                previewUrlsRef.current.add(previewUrl);
-              }
-
-              const controller = new AbortController();
-              abortControllersRef.current.set(localId, controller);
-
-              setUploads((prev) =>
-                prev.map((item) =>
-                  item.localId === localId
-                    ? { ...item, status: "uploading", previewUrl }
-                    : item,
-                ),
-              );
-
-              void store.client
-                .uploadFile(file, {
-                  emailProof: proof,
-                  signal: controller.signal,
-                  onProgress: (progress) => {
-                    if (!activeUploadIdsRef.current.has(localId)) return;
-                    setUploads((prev) =>
-                      prev.map((item) =>
-                        item.localId === localId
-                          ? item.progress === progress
-                            ? item
-                            : { ...item, progress }
-                          : item,
-                      ),
-                    );
-                  },
-                })
-                .then((uploaded) => {
-                  if (!activeUploadIdsRef.current.has(localId)) {
-                    resolve(null);
-                    return;
-                  }
-                  setUploads((prev) =>
-                    prev.map((item) =>
-                      item.localId === localId
-                        ? {
-                            ...item,
-                            status: "ready",
-                            progress: 1,
-                            imageId: uploaded.imageId,
-                            publicUrl: uploaded.publicUrl,
-                          }
-                        : item,
-                    ),
-                  );
-                  resolve(uploaded);
-                })
-                .catch((err) => {
-                  if (!activeUploadIdsRef.current.has(localId)) {
-                    resolve(null);
-                    return;
-                  }
-                  const message =
-                    err instanceof Error ? err.message : "Upload failed.";
-                  setUploads((prev) =>
-                    prev.map((item) =>
-                      item.localId === localId
-                        ? {
-                            ...item,
-                            status: "error",
-                            error: message,
-                          }
-                        : item,
-                    ),
-                  );
-                  resolve(null);
-                })
-                .finally(() => {
-                  abortControllersRef.current.delete(localId);
-                  inFlightCountRef.current = Math.max(
-                    0,
-                    inFlightCountRef.current - 1,
-                  );
-                  pumpQueue();
-                });
-            };
-
-            pendingQueueRef.current.push({
-              localId,
-              run,
-              cancel: finishNull,
+      const results = await Promise.all(
+        batch.map(async ({ file, task }) => {
+          const { signal } = task.controller;
+          const fail = (err: unknown, fallback: string) => {
+            if (signal.aborted) return;
+            if (cancelled(err, signal)) {
+              removeUpload(task.item.localId);
+              return;
+            }
+            update(task, {
+              status: "error",
+              error:
+                err instanceof Error && err.message ? err.message : fallback,
             });
-          }),
-      );
-
-      pumpQueue();
-      const results = await Promise.all(promises);
-      return results.filter((r): r is NonNullable<typeof r> => r !== null);
-    },
-    [store, pumpQueue],
-  );
-
-  const removeUpload = useCallback(
-    (localId: string) => {
-      activeUploadIdsRef.current.delete(localId);
-      const controller = abortControllersRef.current.get(localId);
-      if (controller) {
-        abortControllersRef.current.delete(localId);
-        controller.abort();
-      }
-      const nextQueue: QueuedUploadTask[] = [];
-      for (const task of pendingQueueRef.current) {
-        if (task.localId === localId) {
-          task.cancel();
-        } else {
-          nextQueue.push(task);
-        }
-      }
-      pendingQueueRef.current = nextQueue;
-
-      setUploads((prev) => {
-        const target = prev.find((item) => item.localId === localId);
-        if (target?.previewUrl && previewUrlsRef.current.has(target.previewUrl)) {
+          };
+          let output: File;
           try {
-            URL.revokeObjectURL(target.previewUrl);
-          } catch {
-            // ignore
+            const result = prepareAttachment(
+              file,
+              { prepareFile: prepare, maxRawFileBytes: rawLimits },
+              Boolean(intake),
+              signal,
+              (progress) => {
+                if (task.item.status === "preparing")
+                  update(task, { progress });
+              },
+            );
+            output = result instanceof File ? result : await result;
+            if (signal.aborted) return null;
+            const previewUrl = isGlinkImageMime(output.type)
+              ? (URL.createObjectURL?.(output) ?? null)
+              : null;
+            update(task, {
+              fileName: output.name,
+              fileSize: output.size,
+              fileType: output.type,
+              previewUrl,
+              status: stagedIntake ? "ready" : "queued",
+              progress: stagedIntake ? 1 : 0,
+            });
+          } catch (err) {
+            fail(err, "Could not prepare file.");
+            return null;
           }
-          previewUrlsRef.current.delete(target.previewUrl);
-        }
-        return prev.filter((item) => item.localId !== localId);
-      });
-      pumpQueue();
+
+          // Intake keeps files local until send and reuses successful uploads on retry.
+          if (stagedIntake) {
+            task.staged = output;
+            return null;
+          }
+
+          return new Promise<GlinkUploadedFile | null>((resolve) => {
+            signal.addEventListener("abort", () => resolve(null), {
+              once: true,
+            });
+            task.start = async () => {
+              active.current++;
+              update(task, { status: "uploading" });
+              try {
+                const uploaded = await store.client.uploadFile(output, {
+                  emailProof: proof,
+                  signal,
+                  onProgress: (progress) => update(task, { progress }),
+                });
+                update(task, {
+                  status: "uploaded",
+                  progress: 1,
+                  imageId: uploaded.imageId,
+                  publicUrl: uploaded.publicUrl,
+                });
+                resolve(uploaded);
+              } catch (err) {
+                fail(err, "Upload failed.");
+                resolve(null);
+              } finally {
+                active.current--;
+                pump();
+              }
+            };
+            pump();
+          });
+        }),
+      );
+      return results.filter((item): item is GlinkUploadedFile => item !== null);
     },
-    [pumpQueue],
+    [
+      stagedIntake,
+      intake,
+      prepare,
+      rawLimits,
+      store,
+      sync,
+      update,
+      removeUpload,
+      pump,
+    ],
   );
 
-  const clearUploads = useCallback(() => {
-    activeUploadIdsRef.current.clear();
-    for (const task of pendingQueueRef.current) {
-      task.cancel();
-    }
-    pendingQueueRef.current = [];
-    for (const controller of abortControllersRef.current.values()) {
-      controller.abort();
-    }
-    abortControllersRef.current.clear();
-    for (const url of previewUrlsRef.current) {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // ignore
-      }
-    }
-    previewUrlsRef.current.clear();
-    setUploads([]);
-  }, []);
-
-  const uploading = uploads.some(
-    (u) => u.status === "queued" || u.status === "uploading",
+  const readyImageIds = uploads.flatMap((item) =>
+    item.imageId ? [item.imageId] : [],
   );
-  const error = useMemo(() => {
-    for (let i = uploads.length - 1; i >= 0; i--) {
-      const item = uploads[i];
-      if (item && item.status === "error" && item.error) {
-        return item.error;
+  async function flush() {
+    if (!stagedIntake) return readyImageIds;
+    const ids: string[] = [];
+    setFlushing(true);
+    try {
+      for (const task of tasks.current.values()) {
+        if (!task.staged) continue;
+        if (!task.item.imageId) {
+          const { signal } = task.controller;
+          update(task, { status: "uploading", progress: 0 });
+          try {
+            const { id } = await stagedIntake.uploadAttachment(task.staged, signal);
+            signal.throwIfAborted();
+            update(task, { status: "uploaded", progress: 1, imageId: id });
+          } catch (error) {
+            update(task, { status: "ready", progress: 1 });
+            throw error;
+          }
+        }
+        ids.push(task.item.imageId!);
       }
+      return ids;
+    } finally {
+      setFlushing(false);
     }
-    return null;
-  }, [uploads]);
-  const readyImageIds = uploads
-    .filter((u) => u.status === "ready" && u.imageId)
-    .map((u) => u.imageId as string);
+  }
+
+  const uploading =
+    flushing ||
+    uploads.some(
+      (item) =>
+        item.status === "preparing" ||
+        item.status === "queued" ||
+        item.status === "uploading",
+    );
+  const error =
+    selectionError ??
+    (composer
+      ? null
+      : (uploads
+          .slice()
+          .reverse()
+          .find((item) => item.error)?.error ?? null));
 
   return {
     uploads,
     uploading,
+    flushing,
     readyImageIds,
     error,
     uploadFiles,
     removeUpload,
     clearUploads,
+    flush,
+    prepareFile: prepare,
   };
 }
 

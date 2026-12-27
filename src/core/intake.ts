@@ -1,3 +1,4 @@
+import { GLINK_ALLOWED_UPLOAD_TYPES, isGlinkVideoMime } from "./client.js";
 import { isAllowedRemoteUrl, validateGlinkScopeToken } from "./embed.js";
 import { solveGlinkPow } from "./pow.js";
 import { GlinkApiError, type GlinkCategory } from "./types.js";
@@ -81,17 +82,27 @@ export function sanitizeIntakeMeta(
   return meta;
 }
 
-export const GLINK_INTAKE_MAX_BYTES = 5 * 1024 * 1024;
+export const GLINK_INTAKE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const GLINK_INTAKE_MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+export const GLINK_INTAKE_MAX_FILES = 5;
+/** @deprecated Use the per-type Intake limits instead. */
+export const GLINK_INTAKE_MAX_BYTES = GLINK_INTAKE_MAX_IMAGE_BYTES;
+
+export const GLINK_INTAKE_UPLOAD_TYPES: readonly string[] =
+  GLINK_ALLOWED_UPLOAD_TYPES.filter((type) => type !== "video/quicktime");
 
 export function validateIntakeFile(file: Blob) {
-  if (!file.size || file.size > GLINK_INTAKE_MAX_BYTES) {
-    throw new Error("Choose a nonempty file up to 5 MiB.");
+  const video = isGlinkVideoMime(file.type);
+  const max = video
+    ? GLINK_INTAKE_MAX_VIDEO_BYTES
+    : GLINK_INTAKE_MAX_IMAGE_BYTES;
+  if (!file.size) throw new Error("File is empty.");
+  if (file.size > max) {
+    throw new Error(
+      `${video ? "Video" : "Image"} exceeds ${max / 1024 ** 2} MiB limit.`,
+    );
   }
-  if (
-    file.type &&
-    file.type !== "application/octet-stream" &&
-    !/^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm))$/i.test(file.type)
-  ) {
+  if (!GLINK_INTAKE_UPLOAD_TYPES.includes(file.type.toLowerCase())) {
     throw new Error("Choose PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM.");
   }
 }
@@ -342,7 +353,7 @@ export function createGlinkIntakeClient(options: GlinkIntakeOptions) {
       if (
         report.title.length > 200 ||
         report.content.length > 10_000 ||
-        (report.attachmentIds?.length ?? 0) > 5
+        (report.attachmentIds?.length ?? 0) > GLINK_INTAKE_MAX_FILES
       ) {
         throw new Error("Report exceeds Intake limits.");
       }
@@ -382,7 +393,7 @@ export function createGlinkIntakeClient(options: GlinkIntakeOptions) {
       attachmentIds: string[] = [],
       signal?: AbortSignal,
     ) {
-      if (text.length > 4000 || attachmentIds.length > 5)
+      if (text.length > 4000 || attachmentIds.length > GLINK_INTAKE_MAX_FILES)
         throw new Error("Reply exceeds Intake limits.");
       return json<{ comment: IntakeComment }>(
         `/reports/${pathId(id)}/comments`,

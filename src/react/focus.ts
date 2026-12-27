@@ -116,7 +116,7 @@ export function useDialogFocus(
       }
 
       if (!didInitialFocusRef.current) {
-        const timer = setTimeout(() => {
+        const focusInitial = () => {
           const container = containerRef.current;
           if (!container) return;
           didInitialFocusRef.current = true;
@@ -142,8 +142,12 @@ export function useDialogFocus(
           } else {
             container.focus();
           }
-        }, 0);
-
+        };
+        if (initialFocusRef?.current) {
+          focusInitial();
+          return;
+        }
+        const timer = setTimeout(focusInitial, 0);
         return () => clearTimeout(timer);
       }
       return;

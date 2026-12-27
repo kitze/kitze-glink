@@ -1,14 +1,11 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
-import {
-  GLINK_ALLOWED_UPLOAD_TYPES,
-  isGlinkImageMime,
-  isGlinkVideoMime,
-} from "../core/client.js";
+import { isGlinkImageMime, isGlinkVideoMime } from "../core/client.js";
+import { GLINK_INTAKE_MAX_FILES } from "../core/intake.js";
+import type { GlinkPrepareFile } from "../core/types.js";
+import { GLINK_PREPARE_FILE_EXTRA_ACCEPT, mediaLimits } from "./composer.js";
 import type { GlinkUploadItem } from "./context.js";
 import { PaperclipIcon, VideoIcon, XIcon } from "./icons.js";
 import { cn } from "./utils.js";
-
-const ACCEPT_ATTR = GLINK_ALLOWED_UPLOAD_TYPES.join(",");
 
 export interface GlinkAttachmentPickerProps {
   uploads: GlinkUploadItem[];
@@ -17,6 +14,7 @@ export interface GlinkAttachmentPickerProps {
   disabled?: boolean;
   compact?: boolean;
   intake?: boolean;
+  prepareFile?: GlinkPrepareFile;
   className?: string;
 }
 
@@ -27,8 +25,13 @@ export function GlinkAttachmentPicker({
   disabled = false,
   compact = false,
   intake = false,
+  prepareFile,
   className,
 }: GlinkAttachmentPickerProps) {
+  const limits = mediaLimits(intake);
+  const accept = new Set<string>(limits.allowedMimeTypes);
+  if (prepareFile)
+    GLINK_PREPARE_FILE_EXTRA_ACCEPT.forEach((type) => accept.add(type));
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -68,9 +71,7 @@ export function GlinkAttachmentPicker({
         ref={inputRef}
         type="file"
         multiple
-        accept={
-          intake ? ACCEPT_ATTR.replace(",video/quicktime", "") : ACCEPT_ATTR
-        }
+        accept={[...accept].join(",")}
         onChange={handleInputChange}
         disabled={disabled}
         className="glink-sr-only"
@@ -111,7 +112,8 @@ export function GlinkAttachmentPicker({
           <PaperclipIcon size={14} />
           <span>Drop or paste image / video</span>
           <span className="glink-dropzone-meta">
-            {intake ? "5 files · 5 MiB each" : "10 MB img · 100 MB vid"}
+            {intake && `${GLINK_INTAKE_MAX_FILES} files · `}
+            {`${limits.image / 1024 ** 2} MiB img / ${limits.video / 1024 ** 2} MiB vid`}
           </span>
         </div>
       )}
@@ -145,12 +147,20 @@ export function GlinkAttachmentPicker({
                   <span className="glink-upload-name" title={item.fileName}>
                     {item.fileName}
                   </span>
-                  {(item.status === "uploading" ||
+                  {item.status === "preparing" && <span>Compressing...</span>}
+                  {(item.status === "preparing" ||
+                    item.status === "uploading" ||
                     item.status === "queued") && (
                     <div
                       className="glink-progress-track"
+                      role="progressbar"
+                      aria-valuenow={Math.round(item.progress * 100)}
                       aria-label={
-                        item.status === "queued" ? "Queued" : "Uploading"
+                        item.status === "preparing"
+                          ? "Compressing"
+                          : item.status === "queued"
+                            ? "Queued"
+                            : "Uploading"
                       }
                     >
                       <div
@@ -159,13 +169,15 @@ export function GlinkAttachmentPicker({
                           width:
                             item.status === "queued"
                               ? "8%"
-                              : `${Math.max(12, Math.round(item.progress * 100))}%`,
+                              : `${Math.round(item.progress * 100)}%`,
                         }}
                       />
                     </div>
                   )}
                   {item.status === "error" && item.error && (
-                    <span className="glink-upload-error">{item.error}</span>
+                    <span role="alert" className="glink-upload-error">
+                      {item.error}
+                    </span>
                   )}
                 </div>
 

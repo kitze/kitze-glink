@@ -11,7 +11,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { GlinkEmbedPrefill } from "../core/types.js";
-import { useOptionalGlinkContext, type GlinkThemeMode } from "./context.js";
+import {
+  useOptionalGlinkContext,
+  type GlinkFileOptions,
+  type GlinkThemeMode,
+} from "./context.js";
 import { useDialogFocus } from "./focus.js";
 import { GlinkEmbed } from "./GlinkEmbed.js";
 import { BugIcon, XIcon } from "./icons.js";
@@ -28,7 +32,7 @@ export type GlinkBugReporterTriggerProps =
     ref: Ref<HTMLButtonElement>;
   };
 
-export interface GlinkBugReporterProps {
+export interface GlinkBugReporterProps extends GlinkFileOptions {
   /** Glink username that owns the project. */
   username: string;
   /** Glink project slug. */
@@ -71,6 +75,8 @@ export function GlinkBugReporter({
   baseUrl = "https://glink.so",
   kind = "bug",
   prefill,
+  prepareFile,
+  maxRawFileBytes,
   theme: themeProp,
   defaultOpen = false,
   open: openProp,
@@ -84,8 +90,8 @@ export function GlinkBugReporter({
   dialogClassName,
   onError,
 }: GlinkBugReporterProps) {
-  const providerTheme = useOptionalGlinkContext()?.theme;
-  const theme = themeProp ?? providerTheme ?? "auto";
+  const provider = useOptionalGlinkContext();
+  const theme = themeProp ?? provider?.theme ?? "auto";
 
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const open = openProp ?? internalOpen;
@@ -197,6 +203,8 @@ export function GlinkBugReporter({
                 baseUrl={baseUrl}
                 theme={theme === "auto" ? undefined : theme}
                 prefill={prefill}
+                prepareFile={prepareFile ?? provider?.prepareFile}
+                maxRawFileBytes={maxRawFileBytes ?? provider?.maxRawFileBytes}
                 title={typeof heading === "string" ? heading : undefined}
                 minHeight={safeHeight}
                 maxHeight={safeHeight}

@@ -450,6 +450,18 @@ declare class GlinkApiError extends Error {
     readonly details?: unknown;
     constructor(message: string, status: number, code?: string, details?: unknown);
 }
+interface GlinkPrepareFileContext {
+    signal: AbortSignal;
+    maxBytes: number;
+    allowedMimeTypes: readonly string[];
+    intake: boolean;
+    onProgress: (progress: number) => void;
+}
+type GlinkPrepareFile = (file: File, context: GlinkPrepareFileContext) => Promise<File> | File;
+interface GlinkRawFileLimits {
+    image?: number;
+    video?: number;
+}
 
 interface GlinkIntakeOptions {
     intakeKey: string;
@@ -461,6 +473,10 @@ interface GlinkIntakeOptions {
     reporterTokenStorage?: IntakeTokenStore;
     fetchImpl?: typeof fetch;
 }
+declare const GLINK_INTAKE_MAX_IMAGE_BYTES: number;
+declare const GLINK_INTAKE_MAX_VIDEO_BYTES: number;
+declare const GLINK_INTAKE_MAX_FILES = 5;
+/** @deprecated Use the per-type Intake limits instead. */
 declare const GLINK_INTAKE_MAX_BYTES: number;
 declare function createGlinkIntakeClient(options: GlinkIntakeOptions): {
     baseUrl: string;
@@ -514,6 +530,8 @@ declare const GLINK_ALLOWED_VIDEO_TYPES: readonly ["video/mp4", "video/webm", "v
 declare const GLINK_ALLOWED_UPLOAD_TYPES: readonly ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "video/mp4", "video/webm", "video/quicktime"];
 declare const GLINK_MAX_IMAGE_BYTES: number;
 declare const GLINK_MAX_VIDEO_BYTES: number;
+declare const GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES: number;
+declare const GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES: number;
 declare function isGlinkImageMime(mimeType: string): boolean;
 declare function isGlinkVideoMime(mimeType: string): boolean;
 declare function validateGlinkUploadFile(file: {
@@ -615,4 +633,4 @@ interface GlinkClient {
 }
 declare function createGlinkClient(options?: GlinkClientOptions): GlinkClient;
 
-export { type GlinkUploadInitResponse as $, type GlinkDesktopAuthSession as A, type GlinkDesktopAuthStartInput as B, type GlinkDesktopOAuthPollResponse as C, type GlinkDesktopOAuthStartResponse as D, type GlinkEmbedKind as E, type GlinkEmbedOptions as F, GLINK_ALLOWED_IMAGE_TYPES as G, type GlinkEmbedPrefill as H, type GlinkEmbedTheme as I, type GlinkEmbedUrlQuery as J, type GlinkEmbedUrlResponse as K, type GlinkIntakeClient as L, type GlinkIntakeOptions as M, type GlinkListChangelogsOptions as N, type GlinkOAuthPopupResult as O, type GlinkOkCountResponse as P, type GlinkOkResponse as Q, type GlinkOwnerActivityKind as R, type GlinkRequestListItem as S, type GlinkRequestStatusFilter as T, type GlinkRequestUnreadReason as U, type GlinkRequestsResponse as V, type GlinkStatus as W, type GlinkThread as X, type GlinkThreadEvent as Y, type GlinkTokenStorage as Z, type GlinkUploadFileOptions as _, GLINK_ALLOWED_UPLOAD_TYPES as a, type GlinkUploadedFile as a0, type GlinkVerifyConfirm as a1, type GlinkVerifyStart as a2, type GlinkVisibilityMode as a3, type IntakeAttachment as a4, type IntakeChallenge as a5, type IntakeChangelog as a6, type IntakeChannel as a7, type IntakeClaimLink as a8, type IntakeComment as a9, type IntakeDigest as aa, type IntakeDigestChange as ab, type IntakeNewReport as ac, type IntakeReport as ad, type IntakeStatus as ae, type IntakeTokenStore as af, createGlinkClient as ag, createGlinkIntakeClient as ah, isGlinkImageMime as ai, isGlinkVideoMime as aj, validateGlinkUploadFile as ak, GLINK_ALLOWED_VIDEO_TYPES as b, GLINK_INTAKE_MAX_BYTES as c, GLINK_MAX_IMAGE_BYTES as d, GLINK_MAX_VIDEO_BYTES as e, type GlinkAccountProfile as f, GlinkApiError as g, type GlinkAttachment as h, type GlinkCategory as i, type GlinkChangelog as j, type GlinkChangelogChange as k, type GlinkChangelogEntry as l, type GlinkChangelogMedia as m, type GlinkChangelogsResponse as n, type GlinkClaimConfirmResult as o, type GlinkClaimHandoff as p, type GlinkClaimPreview as q, type GlinkClaimableRequest as r, type GlinkClient as s, type GlinkClientOptions as t, type GlinkCloseReopenResponse as u, type GlinkComment as v, type GlinkCommentAuthor as w, type GlinkCreateRequestInput as x, type GlinkCreatedRequest as y, type GlinkDesktopAuthConfirmInput as z };
+export { type GlinkRequestStatusFilter as $, type GlinkComment as A, type GlinkCommentAuthor as B, type GlinkCreateRequestInput as C, type GlinkCreatedRequest as D, type GlinkDesktopAuthConfirmInput as E, type GlinkDesktopAuthSession as F, GLINK_ALLOWED_IMAGE_TYPES as G, type GlinkDesktopAuthStartInput as H, type GlinkDesktopOAuthPollResponse as I, type GlinkDesktopOAuthStartResponse as J, type GlinkEmbedKind as K, type GlinkEmbedOptions as L, type GlinkEmbedPrefill as M, type GlinkEmbedTheme as N, type GlinkEmbedUrlQuery as O, type GlinkEmbedUrlResponse as P, type GlinkIntakeClient as Q, type GlinkIntakeOptions as R, type GlinkListChangelogsOptions as S, type GlinkOAuthPopupResult as T, type GlinkOkCountResponse as U, type GlinkOkResponse as V, type GlinkOwnerActivityKind as W, type GlinkPrepareFile as X, type GlinkPrepareFileContext as Y, type GlinkRawFileLimits as Z, type GlinkRequestListItem as _, GLINK_ALLOWED_UPLOAD_TYPES as a, type GlinkRequestUnreadReason as a0, type GlinkRequestsResponse as a1, type GlinkStatus as a2, type GlinkThread as a3, type GlinkThreadEvent as a4, type GlinkTokenStorage as a5, type GlinkUploadFileOptions as a6, type GlinkUploadInitResponse as a7, type GlinkUploadedFile as a8, type GlinkVerifyConfirm as a9, type GlinkVerifyStart as aa, type GlinkVisibilityMode as ab, type IntakeAttachment as ac, type IntakeChallenge as ad, type IntakeChangelog as ae, type IntakeChannel as af, type IntakeClaimLink as ag, type IntakeComment as ah, type IntakeDigest as ai, type IntakeDigestChange as aj, type IntakeNewReport as ak, type IntakeReport as al, type IntakeStatus as am, type IntakeTokenStore as an, createGlinkClient as ao, createGlinkIntakeClient as ap, isGlinkImageMime as aq, isGlinkVideoMime as ar, validateGlinkUploadFile as as, GLINK_ALLOWED_VIDEO_TYPES as b, GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES as c, GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES as d, GLINK_INTAKE_MAX_BYTES as e, GLINK_INTAKE_MAX_FILES as f, GLINK_INTAKE_MAX_IMAGE_BYTES as g, GLINK_INTAKE_MAX_VIDEO_BYTES as h, GLINK_MAX_IMAGE_BYTES as i, GLINK_MAX_VIDEO_BYTES as j, type GlinkAccountProfile as k, GlinkApiError as l, type GlinkAttachment as m, type GlinkCategory as n, type GlinkChangelog as o, type GlinkChangelogChange as p, type GlinkChangelogEntry as q, type GlinkChangelogMedia as r, type GlinkChangelogsResponse as s, type GlinkClaimConfirmResult as t, type GlinkClaimHandoff as u, type GlinkClaimPreview as v, type GlinkClaimableRequest as w, type GlinkClient as x, type GlinkClientOptions as y, type GlinkCloseReopenResponse as z };

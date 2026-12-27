@@ -1,0 +1,307 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createGlinkStore,
+  GlinkProvider,
+  GlinkReportDialog,
+  GLINK_PREPARE_FILE_EXTRA_ACCEPT,
+  type GlinkPrepareFile,
+  type GlinkPrepareFileContext,
+} from "../../index.js";
+import { compressImage } from "../image-compress.js";
+
+const MiB = 1024 ** 2;
+const intakeKey = "gl_intake_" + "b".repeat(64);
+const fetchImpl = async () => Response.json({ categories: [] });
+const file = (name = "shot.png", type = "image/png", size = 42) =>
+  Object.defineProperty(new File(["x"], name, { type }), "size", {
+    value: size,
+  });
+const attach = (...files: File[]) =>
+  fireEvent.change(screen.getByLabelText("Attach files"), {
+    target: { files },
+  });
+const submit = () => screen.getByRole("button", { name: "Submit" });
+
+function setup(prepareFile?: GlinkPrepareFile) {
+  function dialog(open: boolean) {
+    return (
+      <GlinkProvider
+        autoFetch={false}
+        fetchImpl={fetchImpl}
+        intakeKey={intakeKey}
+        prepareFile={prepareFile}
+      >
+        <GlinkReportDialog open={open} onOpenChange={vi.fn()} />
+      </GlinkProvider>
+    );
+  }
+  const view = render(dialog(true));
+  fireEvent.change(screen.getByLabelText("Title"), {
+    target: { value: "Crash" },
+  });
+  fireEvent.change(screen.getByLabelText("Description"), {
+    target: { value: "On start" },
+  });
+  return {
+    close: () => view.rerender(dialog(false)),
+    reopen: () => view.rerender(dialog(true)),
+    unmount: view.unmount,
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("report attachments", () => {
+  it.each(["video/quicktime", ""])(
+    "prepares a 200 MiB MOV (%s) before validation, clamps progress and stages the 4 MiB MP4",
+    async (type) => {
+      let context!: GlinkPrepareFileContext;
+      let finish!: (file: File) => void;
+      setup((_, ctx) => {
+        context = ctx;
+        return new Promise<File>((resolve) => {
+          finish = resolve;
+        });
+      });
+      const picker = screen.getByLabelText("Attach files") as HTMLInputElement;
+      expect(picker.accept.split(",")).toEqual(
+        expect.arrayContaining([...GLINK_PREPARE_FILE_EXTRA_ACCEPT]),
+      );
+      expect(
+        screen.getByText("5 files · 10 MiB img / 25 MiB vid"),
+      ).toBeInTheDocument();
+      attach(file("demo.MOV", type, 200 * MiB));
+      expect(context).toMatchObject({ maxBytes: 25 * MiB, intake: true });
+      expect(context.allowedMimeTypes).not.toContain("video/quicktime");
+      expect(screen.getByText("Compressing...")).toBeInTheDocument();
+      expect(submit()).toBeDisabled();
+      for (const [value, expected] of [
+        [-1, "0"],
+        [0.42, "42"],
+        [4, "100"],
+      ] as const) {
+        act(() => context.onProgress(value));
+        expect(screen.getByRole("progressbar")).toHaveAttribute(
+          "aria-valuenow",
+          expected,
+        );
+      }
+      await act(async () => finish(file("demo.mp4", "video/mp4", 4 * MiB)));
+      expect(screen.getByText("demo.mp4")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(submit()).toBeEnabled();
+    },
+  );
+
+  it("uses the external limit, skips Canvas for custom hooks, and waits for upload", async () => {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    const store = createGlinkStore({ fetchImpl });
+    let resolve!: () => void;
+    const upload = vi.spyOn(store.client, "uploadFile").mockImplementation(
+      (output) =>
+        new Promise((done) => {
+          resolve = () =>
+            done({
+              imageId: "id",
+              publicUrl: "",
+              fileName: output.name,
+              fileType: output.type,
+            });
+        }),
+    );
+    const prepare = vi.fn<GlinkPrepareFile>((input) =>
+      input.type ? input : file("clip.mp4", "video/mp4"),
+    );
+    render(
+      <GlinkProvider store={store} autoFetch={false}>
+        <GlinkReportDialog open onOpenChange={vi.fn()} prepareFile={prepare} />
+      </GlinkProvider>,
+    );
+    expect(screen.getByText("10 MiB img / 100 MiB vid")).toBeInTheDocument();
+    attach(file());
+    expect(prepare.mock.calls[0]![1].maxBytes).toBe(10 * MiB);
+    expect(decode).not.toHaveBeenCalled();
+    await act(async () => resolve());
+    attach(file("clip.mov", "", 200 * MiB));
+    expect(prepare.mock.calls[1]![1]).toMatchObject({
+      intake: false,
+      maxBytes: 100 * MiB,
+    });
+    expect(upload.mock.calls[1]![0].name).toBe("clip.mp4");
+    expect(screen.getByRole("button", { name: "Uploading…" })).toBeDisabled();
+    await act(async () => resolve());
+  });
+
+  it("uses Canvas without a hook, tries smaller encodings and preserves fitting GIFs", async () => {
+    const close = vi.fn();
+    const decode = vi
+      .fn()
+      .mockResolvedValue({ width: 5000, height: 3000, close });
+    vi.stubGlobal("createImageBitmap", decode);
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    const encode = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation(function (
+        this: HTMLCanvasElement,
+        done,
+        type,
+        quality,
+      ) {
+        done(
+          this.width === 2048 && quality === 0.72
+            ? new Blob(["small"], { type })
+            : null,
+        );
+      });
+    setup();
+    expect(
+      screen.getByLabelText("Attach files").getAttribute("accept"),
+    ).not.toContain("quicktime");
+    attach(
+      file("big.png", "image/png", 12 * MiB),
+      file("animation.gif", "image/gif"),
+    );
+    await screen.findByText("big.webp");
+    expect(encode.mock.calls[0]![1]).toBe("image/png");
+    expect(drawImage.mock.calls.map((call) => call[3])).toEqual([3072, 2048]);
+    expect(screen.getByText("animation.gif")).toBeInTheDocument();
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalled();
+  });
+
+  it("passes through if Canvas is unavailable", async () => {
+    vi.stubGlobal("createImageBitmap", undefined);
+    const image = file();
+    expect(
+      await compressImage(image, {
+        maxBytes: MiB,
+        allowedMimeTypes: [],
+        signal: new AbortController().signal,
+        intake: true,
+        onProgress: vi.fn(),
+      }),
+    ).toBe(image);
+  });
+
+  it.each(["remove", "close", "unmount"])(
+    "aborts on %s and ignores late resolutions",
+    async (action) => {
+      let context!: GlinkPrepareFileContext;
+      let finish!: (file: File) => void;
+      const view = setup((_, ctx) => {
+        context = ctx;
+        return new Promise<File>((resolve) => {
+          finish = resolve;
+        });
+      });
+      attach(file());
+      if (action === "remove")
+        fireEvent.click(screen.getByLabelText("Remove shot.png"));
+      if (action === "close") {
+        view.close();
+        view.reopen();
+      }
+      if (action === "unmount") view.unmount();
+      expect(context.signal.aborted).toBe(true);
+      await act(async () => {
+        context.onProgress(0.9);
+        finish(file("late.png"));
+      });
+      expect(screen.queryByText("late.png")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it("silently cancels AbortError on remove and close", async () => {
+    const view = setup(
+      (_, { signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Cancelled", "AbortError")),
+          );
+        }),
+    );
+    attach(file());
+    fireEvent.click(screen.getByLabelText("Remove shot.png"));
+    attach(file());
+    view.close();
+    view.reopen();
+    await act(async () => {});
+    expect(screen.queryByText("shot.png")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reports per-file errors, enforces raw ceilings before preparation and validates output", async () => {
+    const prepare = vi.fn<GlinkPrepareFile>(async (input) => {
+      if (input.name === "bad.heic") throw new Error("Cannot decode HEIC");
+      if (input.name === "cancel.png")
+        throw new DOMException("Cancelled", "AbortError");
+      return input;
+    });
+    setup(prepare);
+    attach(
+      file("bad.heic", ""),
+      file("raw.mov", "video/quicktime"),
+      file("huge.mkv", "", 501 * MiB),
+      file("large.mp4", "video/mp4", 26 * MiB),
+      file("cancel.png"),
+    );
+    await screen.findByText("Cannot decode HEIC");
+    expect(prepare).toHaveBeenCalledTimes(4);
+    expect(prepare.mock.calls[0]![1].maxBytes).toBe(10 * MiB);
+    expect(screen.getByText(/Choose PNG/)).toBeInTheDocument();
+    expect(screen.getByText(/500 MiB before/)).toBeInTheDocument();
+    expect(screen.getByText(/exceeds 25 MiB/)).toBeInTheDocument();
+    expect(screen.queryByText("cancel.png")).toBeNull();
+    attach(file(), file());
+    expect(screen.getByText("Choose up to 5 files.")).toBeInTheDocument();
+  });
+
+  it("focuses Title once, handles nested drag events, drop and paste without consuming text", async () => {
+    const prepare = vi.fn<GlinkPrepareFile>((input) => input);
+    setup(prepare);
+    const title = screen.getByLabelText("Title");
+    expect(title).toHaveFocus();
+    const dialog = screen.getByRole("dialog");
+    const email = screen.getByLabelText("Email (optional)");
+    email.focus();
+    const dataTransfer = { types: ["Files"], files: [file()] };
+    fireEvent.dragEnter(dialog, { dataTransfer });
+    fireEvent.dragEnter(title, { dataTransfer });
+    fireEvent.dragLeave(dialog, { dataTransfer });
+    expect(
+      screen.getByText("Drop images or videos to attach"),
+    ).toBeInTheDocument();
+    expect(fireEvent.dragOver(title, { dataTransfer })).toBe(false);
+    fireEvent.drop(title, { dataTransfer });
+    expect(screen.queryByText("Drop images or videos to attach")).toBeNull();
+    fireEvent.drop(screen.getByText(/Drop or paste/), { dataTransfer });
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(
+      fireEvent.paste(email, {
+        clipboardData: { items: [], files: [file("paste.webm", "video/webm")] },
+      }),
+    ).toBe(false);
+    expect(screen.getByText("paste.webm")).toBeInTheDocument();
+    expect(
+      fireEvent.paste(title, {
+        clipboardData: { items: [{ kind: "string" }] },
+      }),
+    ).toBe(true);
+    await waitFor(() => expect(email).toHaveFocus());
+  });
+});

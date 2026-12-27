@@ -6,6 +6,7 @@ import {
 } from "../../desktop.js";
 import {
   GlinkClaimModal,
+  GlinkMyReports,
   GlinkNotificationBell,
   GlinkProvider,
   GlinkReportDialog,
@@ -409,4 +410,21 @@ it("prefills the desktop email and focuses the OTP without fetching private requ
   fireEvent.click(screen.getByText("Send code"));
   expect(await screen.findByLabelText("Verification code")).toHaveFocus();
   expect(requests).not.toHaveBeenCalled();
+});
+
+it("My reports prompts for desktop sign-in when required", async () => {
+  const client = createDesktopGlinkClient({
+    baseUrl: "https://example.com/api/glink",
+    tokenStorage: createMemoryTokenStorage(),
+    openExternalUrl: vi.fn(),
+    fetchImpl: async () =>
+      jsonResponse({ error: "Authentication required" }, 401),
+  });
+  render(
+    <GlinkProvider client={client} pollIntervalMs={0}>
+      <GlinkMyReports />
+    </GlinkProvider>,
+  );
+  await screen.findByTestId("glink-desktop-auth");
+  expect(screen.queryByText("+ Report")).toBeNull();
 });

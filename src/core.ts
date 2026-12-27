@@ -8,6 +8,8 @@ export {
   GLINK_ALLOWED_UPLOAD_TYPES,
   GLINK_MAX_IMAGE_BYTES,
   GLINK_MAX_VIDEO_BYTES,
+  GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
+  GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES,
   type GlinkClient,
   type GlinkClientOptions,
   type GlinkUploadFileOptions,
@@ -47,6 +49,9 @@ export {
 
 export {
   GlinkApiError,
+  type GlinkPrepareFile,
+  type GlinkPrepareFileContext,
+  type GlinkRawFileLimits,
   type GlinkStatus,
   type GlinkCategory,
   type GlinkChangelog,
@@ -98,6 +103,9 @@ export * from "./core/intake-types.js";
 export {
   createGlinkIntakeClient,
   GLINK_INTAKE_MAX_BYTES,
+  GLINK_INTAKE_MAX_IMAGE_BYTES,
+  GLINK_INTAKE_MAX_VIDEO_BYTES,
+  GLINK_INTAKE_MAX_FILES,
   type GlinkIntakeOptions,
   type GlinkIntakeClient,
 } from "./core/intake.js";
