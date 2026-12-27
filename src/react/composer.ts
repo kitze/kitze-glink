@@ -23,8 +23,6 @@ export const GLINK_PREPARE_FILE_EXTRA_ACCEPT = [
   ".mov",
   ".m4v",
   ".mkv",
-  "image/heif",
-  ".heif",
   "image/tiff",
   ".tif",
   ".tiff",

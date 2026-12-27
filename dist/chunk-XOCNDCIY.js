@@ -407,8 +407,6 @@ var GLINK_PREPARE_FILE_EXTRA_ACCEPT = [
   ".mov",
   ".m4v",
   ".mkv",
-  "image/heif",
-  ".heif",
   "image/tiff",
   ".tif",
   ".tiff",
@@ -5534,4 +5532,4 @@ export {
   createGlinkSpotlightCommands,
   GlinkMyReports
 };
-//# sourceMappingURL=chunk-JKAJIZAH.js.map
+//# sourceMappingURL=chunk-XOCNDCIY.js.map

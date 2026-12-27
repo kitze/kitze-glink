@@ -410,7 +410,7 @@ interface GlinkDesktopAuthPanelProps {
 }
 declare function GlinkDesktopAuthPanel({ initialEmail, onAuthenticated, }: GlinkDesktopAuthPanelProps): react.JSX.Element;
 
-declare const GLINK_PREPARE_FILE_EXTRA_ACCEPT: readonly ["video/quicktime", ".mov", ".m4v", ".mkv", "image/heif", ".heif", "image/tiff", ".tif", ".tiff", "image/bmp", ".bmp"];
+declare const GLINK_PREPARE_FILE_EXTRA_ACCEPT: readonly ["video/quicktime", ".mov", ".m4v", ".mkv", "image/tiff", ".tif", ".tiff", "image/bmp", ".bmp"];
 
 interface GlinkMyReportsProps extends Omit<GlinkReportDialogProps, "open" | "onOpenChange" | "onSubmitted"> {
     showHeader?: boolean;

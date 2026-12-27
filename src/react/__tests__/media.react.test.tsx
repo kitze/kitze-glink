@@ -393,9 +393,11 @@ it("serializes video preparation across selections, skips removals and continues
   expect(submit()).toBeEnabled();
 });
 
-it("excludes HEIC from the extra picker formats", () => {
+it("excludes HEIC and HEIF from the extra picker formats", () => {
   expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).not.toContain("image/heic");
   expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).not.toContain(".heic");
+  expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).not.toContain("image/heif");
+  expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).not.toContain(".heif");
   expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).toEqual(
     expect.arrayContaining([
       "video/quicktime",
