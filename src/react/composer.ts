@@ -1,3 +1,4 @@
+import type { ClipboardEvent } from "react";
 import {
   GLINK_ALLOWED_UPLOAD_TYPES,
   GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
@@ -22,8 +23,6 @@ export const GLINK_PREPARE_FILE_EXTRA_ACCEPT = [
   ".mov",
   ".m4v",
   ".mkv",
-  "image/heic",
-  ".heic",
   "image/heif",
   ".heif",
   "image/tiff",
@@ -61,12 +60,54 @@ export function mediaKind(file: File) {
   return null;
 }
 
+export function pasteMedia(
+  event: ClipboardEvent<HTMLElement>,
+  uploadFiles: (files: File[]) => void,
+) {
+  const { target, clipboardData } = event;
+  if (
+    target instanceof HTMLElement &&
+    (target.tagName === "INPUT" ||
+      target.tagName === "TEXTAREA" ||
+      target.isContentEditable) &&
+    clipboardData?.getData?.("text/plain")
+  )
+    return;
+
+  const files: File[] = [];
+  for (const item of Array.from(clipboardData?.items ?? [])) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  if (!files.length) files.push(...Array.from(clipboardData?.files ?? []));
+  const media = files.filter(mediaKind);
+  if (!media.length) return;
+  event.preventDefault();
+  uploadFiles(media);
+}
+
 // Serialize expensive video encodes across selections in the same composer.
 // Synchronous hooks and independent image work need no waiting.
 export function createVideoQueue() {
   let tail: Promise<void> | undefined;
-  return (run: () => File | Promise<File>) => {
-    const job = tail ? tail.then(run) : run();
+  return (signal: AbortSignal, run: () => File | Promise<File>) => {
+    const start = () => {
+      signal.throwIfAborted();
+      const result = run();
+      if (result instanceof File) return result;
+      // Only race the active job. Cancelling a waiting job must not let the
+      // next encode start while its predecessor is still running.
+      return new Promise<File>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+        result.then(resolve, reject).finally(() => {
+          signal.removeEventListener("abort", abort);
+        });
+      });
+    };
+    const job = tail ? tail.then(start) : start();
     if (job instanceof File) return job;
     const release = () => {
       if (tail === pending) tail = undefined;
@@ -93,7 +134,7 @@ export function prepareAttachment(
   }
   const rawMax = video
     ? (maxRawFileBytes?.video ??
-      (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : 250 * 1024 ** 2))
+      (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video))
     : (maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES);
   if (file.size > rawMax) {
     const limit =
@@ -112,11 +153,8 @@ export function prepareAttachment(
   };
   let result: File | Promise<File> = file;
   if (prepareFile) {
-    const run = () => {
-      signal.throwIfAborted();
-      return prepareFile(file, context);
-    };
-    result = video ? enqueueVideo(run) : run();
+    const run = () => prepareFile(file, context);
+    result = video ? enqueueVideo(signal, run) : run();
   } else if (kind === "image") {
     const mime = intake && !file.type && intakeFileMime(file);
     const input = mime ? new File([file], file.name, { type: mime }) : file;

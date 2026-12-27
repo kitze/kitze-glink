@@ -970,9 +970,12 @@ describe("inline My reports", () => {
       "me@example.com",
     );
     expect(screen.getByLabelText("Name (optional)")).toHaveValue("Kim");
-    expect(
-      await screen.findByRole("radio", { name: "Feature" }),
-    ).toHaveAttribute("aria-checked", "true");
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: "Feature" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
     expect(screen.getByLabelText("Include diagnostics")).toBeChecked();
     fireEvent.change(screen.getByLabelText("Attach files"), {
       target: {
@@ -1004,4 +1007,41 @@ describe("inline My reports", () => {
     });
     expect(sent.content).toContain("Diagnostic sample");
   });
+});
+
+it("keeps text in thread replies and accepts only pasted media", async () => {
+  const { fetchImpl } = fixture();
+  const prepare = vi.fn((file: File) => file);
+  render(
+    <GlinkProvider
+      intakeKey={intakeKey}
+      pollIntervalMs={0}
+      fetchImpl={fetchImpl}
+      prepareFile={prepare}
+    >
+      <GlinkMyReports />
+    </GlinkProvider>,
+  );
+  fireEvent.click(await screen.findByText("Flicker"));
+  const reply = await screen.findByPlaceholderText("Write a reply…");
+  const image = new File(["x"], "shot.png", { type: "image/png" });
+  const pdf = new File(["x"], "notes.pdf", { type: "application/pdf" });
+  expect(
+    fireEvent.paste(reply, {
+      clipboardData: { files: [image], getData: () => "Keep this text" },
+    }),
+  ).toBe(true);
+  expect(fireEvent.paste(reply, { clipboardData: { files: [pdf] } })).toBe(
+    true,
+  );
+  expect(prepare).not.toHaveBeenCalled();
+  expect(
+    fireEvent.paste(reply, {
+      clipboardData: { items: [], files: [pdf, image] },
+    }),
+  ).toBe(false);
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(prepare.mock.calls[0]![0]).toBe(image);
+  expect(screen.getByText("shot.png")).toBeInTheDocument();
+  expect(screen.queryByText("notes.pdf")).toBeNull();
 });

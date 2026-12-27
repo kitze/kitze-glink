@@ -197,8 +197,14 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
           ? intake.getStatus({ channel, app, since: replySince, signal })
           : undefined,
       ]);
+      // Another tab may have marked all replies read since our last poll.
+      // The server already excludes replies through the shared cursor.
+      const cutoff = replySince ? Date.parse(replySince) : -Infinity;
       let acknowledged = 0;
-      for (const batch of readReplies.values()) acknowledged += batch.count;
+      for (const [id, batch] of readReplies) {
+        if (Date.parse(batch.timestamp) <= cutoff) readReplies.delete(id);
+        else acknowledged += batch.count;
+      }
       const unreadReplies = Math.max(
         0,
         ((inbox ?? news).unreadReplies ?? 0) - acknowledged,

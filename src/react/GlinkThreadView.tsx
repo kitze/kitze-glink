@@ -10,6 +10,7 @@ import {
 import { isGlinkVideoMime } from "../core/client.js";
 import { isAllowedRemoteUrl, isSafeMediaOrLinkUrl } from "../core/embed.js";
 import type { GlinkAttachment } from "../core/types.js";
+import { pasteMedia } from "./composer.js";
 import { ClaimLink, PrivateMedia } from "./Intake.js";
 import {
   useComposerUploads,
@@ -185,22 +186,7 @@ function GlinkThreadViewInner({
   }, [thread]);
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pastedFiles: File[] = [];
-    if (e.clipboardData?.items) {
-      for (const item of Array.from(e.clipboardData.items)) {
-        if (item.kind === "file") {
-          const f = item.getAsFile();
-          if (f) pastedFiles.push(f);
-        }
-      }
-    } else if (e.clipboardData?.files?.length) {
-      pastedFiles.push(...Array.from(e.clipboardData.files));
-    }
-
-    if (pastedFiles.length > 0) {
-      e.preventDefault();
-      void uploadFiles(pastedFiles);
-    }
+    if (!submitting && !flushing) pasteMedia(e, uploadFiles);
   };
 
   const submitReply = async () => {

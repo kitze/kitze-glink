@@ -193,8 +193,12 @@ function createIntakeAdapter(options) {
         intake.getStatus({ channel, app, since, signal }),
         replySince && replySince !== since ? intake.getStatus({ channel, app, since: replySince, signal }) : void 0
       ]);
+      const cutoff = replySince ? Date.parse(replySince) : -Infinity;
       let acknowledged = 0;
-      for (const batch of readReplies.values()) acknowledged += batch.count;
+      for (const [id, batch] of readReplies) {
+        if (Date.parse(batch.timestamp) <= cutoff) readReplies.delete(id);
+        else acknowledged += batch.count;
+      }
       const unreadReplies = Math.max(
         0,
         ((inbox ?? news).unreadReplies ?? 0) - acknowledged
@@ -403,8 +407,6 @@ var GLINK_PREPARE_FILE_EXTRA_ACCEPT = [
   ".mov",
   ".m4v",
   ".mkv",
-  "image/heic",
-  ".heic",
   "image/heif",
   ".heif",
   "image/tiff",
@@ -431,10 +433,39 @@ function mediaKind(file) {
     return "image";
   return null;
 }
+function pasteMedia(event, uploadFiles) {
+  const { target, clipboardData } = event;
+  if (target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) && clipboardData?.getData?.("text/plain"))
+    return;
+  const files = [];
+  for (const item of Array.from(clipboardData?.items ?? [])) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  if (!files.length) files.push(...Array.from(clipboardData?.files ?? []));
+  const media = files.filter(mediaKind);
+  if (!media.length) return;
+  event.preventDefault();
+  uploadFiles(media);
+}
 function createVideoQueue() {
   let tail;
-  return (run) => {
-    const job = tail ? tail.then(run) : run();
+  return (signal, run) => {
+    const start = () => {
+      signal.throwIfAborted();
+      const result = run();
+      if (result instanceof File) return result;
+      return new Promise((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+        result.then(resolve, reject).finally(() => {
+          signal.removeEventListener("abort", abort);
+        });
+      });
+    };
+    const job = tail ? tail.then(start) : start();
     if (job instanceof File) return job;
     const release = () => {
       if (tail === pending) tail = void 0;
@@ -451,7 +482,7 @@ function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signa
   if (video && !prepareFile && file.size > limits.video) {
     throw new Error(`Video exceeds ${limits.video / 1024 ** 2} MiB limit.`);
   }
-  const rawMax = video ? maxRawFileBytes?.video ?? (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : 250 * 1024 ** 2) : maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES;
+  const rawMax = video ? maxRawFileBytes?.video ?? (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video) : maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES;
   if (file.size > rawMax) {
     const limit = rawMax < 1024 ** 2 ? `${rawMax} bytes` : `${rawMax / 1024 ** 2} MiB`;
     throw new Error(`Choose a file up to ${limit} before compression.`);
@@ -467,11 +498,8 @@ function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signa
   };
   let result = file;
   if (prepareFile) {
-    const run = () => {
-      signal.throwIfAborted();
-      return prepareFile(file, context);
-    };
-    result = video ? enqueueVideo(run) : run();
+    const run = () => prepareFile(file, context);
+    result = video ? enqueueVideo(signal, run) : run();
   } else if (kind === "image") {
     const mime = intake && !file.type && intakeFileMime(file);
     const input = mime ? new File([file], file.name, { type: mime }) : file;
@@ -2774,27 +2802,7 @@ function GlinkReportDialog({
   const canAttach = !authBlocked && !busy && !submitted;
   const hasFiles = (e) => e.dataTransfer.types?.includes("Files") || e.dataTransfer.files?.length || Array.from(e.dataTransfer.items ?? []).some((item) => item.kind === "file");
   const handlePaste = (e) => {
-    if (!canAttach) return;
-    const target = e.target;
-    if (target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) && e.clipboardData?.getData?.("text/plain"))
-      return;
-    const pastedFiles = [];
-    if (e.clipboardData?.items) {
-      for (const item of Array.from(e.clipboardData.items)) {
-        if (item.kind === "file") {
-          const f = item.getAsFile();
-          if (f) pastedFiles.push(f);
-        }
-      }
-    }
-    if (!pastedFiles.length && e.clipboardData?.files?.length) {
-      pastedFiles.push(...Array.from(e.clipboardData.files));
-    }
-    const media = pastedFiles.filter(mediaKind);
-    if (media.length > 0) {
-      e.preventDefault();
-      void uploadFiles(media);
-    }
+    if (canAttach) pasteMedia(e, uploadFiles);
   };
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -3304,21 +3312,7 @@ function GlinkThreadViewInner({
     return items;
   }, [thread]);
   const handlePaste = (e) => {
-    const pastedFiles = [];
-    if (e.clipboardData?.items) {
-      for (const item of Array.from(e.clipboardData.items)) {
-        if (item.kind === "file") {
-          const f = item.getAsFile();
-          if (f) pastedFiles.push(f);
-        }
-      }
-    } else if (e.clipboardData?.files?.length) {
-      pastedFiles.push(...Array.from(e.clipboardData.files));
-    }
-    if (pastedFiles.length > 0) {
-      e.preventDefault();
-      void uploadFiles(pastedFiles);
-    }
+    if (!submitting && !flushing) pasteMedia(e, uploadFiles);
   };
   const submitReply = async () => {
     const trimmed = replyText.trim();
@@ -5540,4 +5534,4 @@ export {
   createGlinkSpotlightCommands,
   GlinkMyReports
 };
-//# sourceMappingURL=chunk-MC6MN46B.js.map
+//# sourceMappingURL=chunk-JKAJIZAH.js.map

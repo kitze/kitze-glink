@@ -562,3 +562,49 @@ it("accepts known Intake extensions only for missing MIME and uses the video lim
   ])
     await expect(client.uploadAttachment(input)).rejects.toThrow("Choose PNG");
 });
+
+it("does not subtract a local read twice when another tab marks all replies read", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  const first = "2026-01-01T00:00:00Z";
+  const second = "2026-01-02T00:00:00Z";
+  const third = "2026-01-03T00:00:00Z";
+  let now = first;
+  const reporterTokenStorage = mockStorage();
+  const tab = () =>
+    createIntakeAdapter({
+      intakeKey,
+      reporterTokenStorage,
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/reports/a"))
+          return json({ report: { id: "a", lastOwnerReplyAt: second } });
+        const since = url.searchParams.get("since");
+        const timestamps =
+          now === third ? [second, second, third] : [second, second];
+        return json({
+          checkedAt: now,
+          unreadChangelogs: 0,
+          unreadReplies: since
+            ? timestamps.filter((time) => time > since).length
+            : 0,
+        });
+      },
+    });
+  const a = tab();
+  const b = tab();
+  await a.getStatus();
+  now = second;
+  expect((await a.getStatus()).unreadRequests).toBe(2);
+  await a.getRequest("a");
+  await a.markRequestRead("a");
+  expect((await a.getStatus()).unreadRequests).toBe(1);
+  await b.getStatus();
+  b.markRepliesRead!();
+  now = third;
+  expect((await a.getStatus()).unreadRequests).toBe(1);
+  expect((await a.getStatus()).unreadRequests).toBe(1);
+});

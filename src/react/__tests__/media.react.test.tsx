@@ -392,3 +392,38 @@ it("serializes video preparation across selections, skips removals and continues
   await act(async () => finish.shift()!());
   expect(submit()).toBeEnabled();
 });
+
+it("excludes HEIC from the extra picker formats", () => {
+  expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).not.toContain("image/heic");
+  expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).not.toContain(".heic");
+  expect(GLINK_PREPARE_FILE_EXTRA_ACCEPT).toEqual(
+    expect.arrayContaining([
+      "video/quicktime",
+      ".mov",
+      ".m4v",
+      ".mkv",
+      "image/tiff",
+      ".tif",
+      ".tiff",
+      "image/bmp",
+      ".bmp",
+    ]),
+  );
+});
+
+it("releases the video queue when a removed encoder ignores abort forever", async () => {
+  const prepare = vi.fn<GlinkPrepareFile>((input) =>
+    input.name === "stuck.mov"
+      ? new Promise<File>(() => {})
+      : file("ready.mp4", "video/mp4"),
+  );
+  setup(prepare);
+  attach(file("stuck.mov", ""), file("next.mov", ""));
+  expect(prepare).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByLabelText("Remove stuck.mov"));
+  await screen.findByText("ready.mp4");
+  expect(prepare.mock.calls[0]![1].signal.aborted).toBe(true);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(submit()).toBeEnabled();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

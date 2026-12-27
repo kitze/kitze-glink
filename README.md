@@ -248,7 +248,7 @@ const prepareFile: GlinkPrepareFile = async (file, context) => {
 
 Return a `File` with its final name and MIME type. The hook runs before final MIME and size checks, so a 200 MiB MOV can become a 4 MiB MP4. `maxBytes` uses the mode and input kind, including filename extensions for missing MIME types. Check `context.intake` and `context.allowedMimeTypes` when choosing an output format. Report progress from 0 to 1. Removing a file, closing the dialog or unmounting aborts the signal. Cancellation is silent. Other errors appear on the file.
 
-Raw input limits default to 50 MiB per image and 250 MiB per video, or 500 MiB per video with a hook. Override either ceiling in bytes with `maxRawFileBytes={{ video: 300 * 1024 ** 2 }}`. The picker adds the formats in `GLINK_PREPARE_FILE_EXTRA_ACCEPT` when a hook is configured. Intake still requires MP4 or WebM for the final video.
+The default raw image limit is 50 MiB. Without `prepareFile`, videos are limited to 25 MiB in Intake and 100 MiB in External mode. With `prepareFile`, the default raw video ceiling is 500 MiB. The prepared file must still fit the upload limit. Override either ceiling in bytes with `maxRawFileBytes={{ video: 300 * 1024 ** 2 }}`. The picker adds the formats in `GLINK_PREPARE_FILE_EXTRA_ACCEPT` when a hook is configured. Intake still requires MP4 or WebM for the final video.
 
 ### My reports in Settings
 

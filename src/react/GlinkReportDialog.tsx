@@ -19,7 +19,7 @@ import {
   type GlinkReporterDefaults,
   type GlinkThemeMode,
 } from "./context.js";
-import { mediaKind } from "./composer.js";
+import { pasteMedia } from "./composer.js";
 import { ClaimLink } from "./Intake.js";
 import { sanitizeIntakeMeta } from "../core/intake.js";
 import type { IntakeClaimLink } from "../core/intake-types.js";
@@ -516,35 +516,7 @@ export function GlinkReportDialog({
     Array.from(e.dataTransfer.items ?? []).some((item) => item.kind === "file");
 
   const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
-    if (!canAttach) return;
-    const target = e.target;
-    if (
-      target instanceof HTMLElement &&
-      (target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.isContentEditable) &&
-      e.clipboardData?.getData?.("text/plain")
-    )
-      return;
-
-    const pastedFiles: File[] = [];
-    if (e.clipboardData?.items) {
-      for (const item of Array.from(e.clipboardData.items)) {
-        if (item.kind === "file") {
-          const f = item.getAsFile();
-          if (f) pastedFiles.push(f);
-        }
-      }
-    }
-    if (!pastedFiles.length && e.clipboardData?.files?.length) {
-      pastedFiles.push(...Array.from(e.clipboardData.files));
-    }
-
-    const media = pastedFiles.filter(mediaKind);
-    if (media.length > 0) {
-      e.preventDefault();
-      void uploadFiles(media);
-    }
+    if (canAttach) pasteMedia(e, uploadFiles);
   };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
