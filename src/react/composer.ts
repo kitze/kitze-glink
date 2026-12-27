@@ -44,6 +44,25 @@ export function mediaLimits(intake: boolean) {
       };
 }
 
+export function inputMediaLimits(
+  limits: ReturnType<typeof mediaLimits>,
+  { prepareFile, maxRawFileBytes }: GlinkFileOptions,
+) {
+  return {
+    image: maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
+    video:
+      maxRawFileBytes?.video ??
+      (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video),
+  };
+}
+
+export function formatMediaSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+  const mib = bytes >= 1024 ** 2;
+  const size = bytes / (mib ? 1024 ** 2 : 1024);
+  return `${Number(size.toFixed(2))} ${mib ? "MiB" : "KiB"}`;
+}
+
 export function mediaKind(file: File) {
   if (
     file.type.startsWith("video/") ||
@@ -85,13 +104,22 @@ export function pasteMedia(
   uploadFiles(media);
 }
 
+type VideoStatusCallback = (status: "queued" | "preparing") => void;
+
 // Serialize expensive video encodes across selections in the same composer.
 // Synchronous hooks and independent image work need no waiting.
 export function createVideoQueue() {
   let tail: Promise<void> | undefined;
-  return (signal: AbortSignal, run: () => File | Promise<File>) => {
+  return (
+    signal: AbortSignal,
+    run: () => File | Promise<File>,
+    onStatus?: VideoStatusCallback,
+  ) => {
+    const previous = tail;
+    if (previous) onStatus?.("queued");
     const start = () => {
       signal.throwIfAborted();
+      if (previous) onStatus?.("preparing");
       const result = run();
       if (result instanceof File) return result;
       // Only race the active job. Cancelling a waiting job must not let the
@@ -105,7 +133,7 @@ export function createVideoQueue() {
         });
       });
     };
-    const job = tail ? tail.then(start) : start();
+    const job = previous ? previous.then(start) : start();
     if (job instanceof File) return job;
     const release = () => {
       if (tail === pending) tail = undefined;
@@ -118,26 +146,24 @@ export function createVideoQueue() {
 
 export function prepareAttachment(
   file: File,
-  { prepareFile, maxRawFileBytes }: GlinkFileOptions,
+  options: GlinkFileOptions,
   intake: boolean,
   signal: AbortSignal,
   progress: (value: number) => void,
   enqueueVideo: ReturnType<typeof createVideoQueue>,
+  onVideoStatus?: VideoStatusCallback,
 ): File | Promise<File> {
+  const { prepareFile } = options;
   const kind = mediaKind(file);
   const video = kind === "video";
   const limits = mediaLimits(intake);
-  if (video && !prepareFile && file.size > limits.video) {
-    throw new Error(`Video exceeds ${limits.video / 1024 ** 2} MiB limit.`);
-  }
-  const rawMax = video
-    ? (maxRawFileBytes?.video ??
-      (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video))
-    : (maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES);
+  const rawMax = inputMediaLimits(limits, options)[video ? "video" : "image"];
   if (file.size > rawMax) {
-    const limit =
-      rawMax < 1024 ** 2 ? `${rawMax} bytes` : `${rawMax / 1024 ** 2} MiB`;
-    throw new Error(`Choose a file up to ${limit} before compression.`);
+    if (video && !prepareFile)
+      throw new Error(`Video exceeds ${formatMediaSize(rawMax)} limit.`);
+    throw new Error(
+      `Choose a file up to ${formatMediaSize(rawMax)} before compression.`,
+    );
   }
 
   const context: GlinkPrepareFileContext = {
@@ -152,7 +178,7 @@ export function prepareAttachment(
   let result: File | Promise<File> = file;
   if (prepareFile) {
     const run = () => prepareFile(file, context);
-    result = video ? enqueueVideo(signal, run) : run();
+    result = video ? enqueueVideo(signal, run, onVideoStatus) : run();
   } else if (kind === "image") {
     const mime = intake && !file.type && intakeFileMime(file);
     const input = mime ? new File([file], file.name, { type: mime }) : file;
@@ -165,7 +191,7 @@ export function prepareAttachment(
     else validateGlinkUploadFile(output);
     if (output.size > context.maxBytes)
       throw new Error(
-        `File exceeds ${context.maxBytes / 1024 ** 2} MiB limit.`,
+        `File exceeds ${formatMediaSize(context.maxBytes)} limit.`,
       );
     return output;
   }

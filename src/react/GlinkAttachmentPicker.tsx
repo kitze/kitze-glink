@@ -1,20 +1,27 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { isGlinkImageMime, isGlinkVideoMime } from "../core/client.js";
 import { GLINK_INTAKE_MAX_FILES } from "../core/intake.js";
-import type { GlinkPrepareFile } from "../core/types.js";
-import { GLINK_PREPARE_FILE_EXTRA_ACCEPT, mediaLimits } from "./composer.js";
-import type { GlinkUploadItem } from "./context.js";
+import {
+  GLINK_PREPARE_FILE_EXTRA_ACCEPT,
+  formatMediaSize,
+  inputMediaLimits,
+  mediaLimits,
+} from "./composer.js";
+import {
+  useGlinkFileOptions,
+  type GlinkFileOptions,
+  type GlinkUploadItem,
+} from "./context.js";
 import { PaperclipIcon, VideoIcon, XIcon } from "./icons.js";
 import { cn } from "./utils.js";
 
-export interface GlinkAttachmentPickerProps {
+export interface GlinkAttachmentPickerProps extends GlinkFileOptions {
   uploads: GlinkUploadItem[];
   onAddFiles: (files: FileList | File[]) => void;
   onRemove: (localId: string) => void;
   disabled?: boolean;
   compact?: boolean;
   intake?: boolean;
-  prepareFile?: GlinkPrepareFile;
   className?: string;
 }
 
@@ -24,13 +31,16 @@ export function GlinkAttachmentPicker({
   onRemove,
   disabled = false,
   compact = false,
-  intake = false,
-  prepareFile,
+  intake: intakeProp,
   className,
+  ...options
 }: GlinkAttachmentPickerProps) {
+  const fileOptions = useGlinkFileOptions(options);
+  const intake = intakeProp ?? fileOptions.intake;
   const limits = mediaLimits(intake);
+  const input = inputMediaLimits(limits, fileOptions);
   const accept = new Set<string>(limits.allowedMimeTypes);
-  if (prepareFile)
+  if (fileOptions.prepareFile)
     GLINK_PREPARE_FILE_EXTRA_ACCEPT.forEach((type) => accept.add(type));
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -113,7 +123,7 @@ export function GlinkAttachmentPicker({
           <span>Drop or paste image / video</span>
           <span className="glink-dropzone-meta">
             {intake && `${GLINK_INTAKE_MAX_FILES} files · `}
-            {`${limits.image / 1024 ** 2} MiB img / ${limits.video / 1024 ** 2} MiB vid`}
+            {`${formatMediaSize(input.image)} img / ${formatMediaSize(input.video)} vid`}
           </span>
         </div>
       )}
@@ -147,6 +157,7 @@ export function GlinkAttachmentPicker({
                   <span className="glink-upload-name" title={item.fileName}>
                     {item.fileName}
                   </span>
+                  {item.status === "queued" && <span>Waiting...</span>}
                   {item.status === "preparing" && <span>Compressing...</span>}
                   {(item.status === "preparing" ||
                     item.status === "uploading" ||
@@ -154,22 +165,23 @@ export function GlinkAttachmentPicker({
                     <div
                       className="glink-progress-track"
                       role="progressbar"
-                      aria-valuenow={Math.round(item.progress * 100)}
+                      aria-valuenow={
+                        item.status === "queued"
+                          ? undefined
+                          : Math.round(item.progress * 100)
+                      }
                       aria-label={
                         item.status === "preparing"
                           ? "Compressing"
                           : item.status === "queued"
-                            ? "Queued"
+                            ? "Waiting"
                             : "Uploading"
                       }
                     >
                       <div
                         className="glink-progress-fill"
                         style={{
-                          width:
-                            item.status === "queued"
-                              ? "8%"
-                              : `${Math.round(item.progress * 100)}%`,
+                          width: `${Math.round(item.progress * 100)}%`,
                         }}
                       />
                     </div>

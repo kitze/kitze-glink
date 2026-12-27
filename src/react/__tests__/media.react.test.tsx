@@ -4,10 +4,12 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createGlinkStore,
+  GlinkAttachmentPicker,
   GlinkProvider,
   GlinkReportDialog,
   GLINK_PREPARE_FILE_EXTRA_ACCEPT,
@@ -62,6 +64,54 @@ afterEach(() => {
 });
 
 describe("report attachments", () => {
+  it.each([
+    [{ image: 512 * 1024 }, "512 KiB img / 500 MiB vid"],
+    [{ video: 300 * MiB }, "50 MiB img / 300 MiB vid"],
+    [{ image: 1.5 * MiB + 1, video: 800 }, "1.5 MiB img / 800 bytes vid"],
+  ] as const)("shows standalone raw limits %o", (maxRawFileBytes, hint) => {
+    render(
+      <GlinkAttachmentPicker
+        uploads={[]}
+        onAddFiles={vi.fn()}
+        onRemove={vi.fn()}
+        prepareFile={(input) => input}
+        maxRawFileBytes={maxRawFileBytes}
+      />,
+    );
+    expect(screen.getByText(hint)).toBeInTheDocument();
+  });
+
+  it("uses the same provider and dialog overrides for hints and validation", async () => {
+    const prepare = vi.fn<GlinkPrepareFile>((input) => input);
+    render(
+      <GlinkProvider
+        autoFetch={false}
+        fetchImpl={fetchImpl}
+        intakeKey={intakeKey}
+        prepareFile={prepare}
+        maxRawFileBytes={{ image: MiB / 2, video: 300 * MiB }}
+      >
+        <GlinkReportDialog
+          open
+          onOpenChange={vi.fn()}
+          maxRawFileBytes={{ video: 1.5 * MiB + 1 }}
+        />
+      </GlinkProvider>,
+    );
+    expect(
+      await screen.findByText("5 files · 512 KiB img / 1.5 MiB vid"),
+    ).toBeInTheDocument();
+    attach(
+      file("large.png", "image/png", MiB / 2 + 1),
+      file("large.mp4", "video/mp4", 1.5 * MiB + 2),
+      file("exact.mp4", "video/mp4", 1.5 * MiB + 1),
+    );
+    expect(screen.getByText(/up to 512 KiB before/)).toBeInTheDocument();
+    expect(screen.getByText(/up to 1.5 MiB before/)).toBeInTheDocument();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare.mock.calls[0]![0].name).toBe("exact.mp4");
+  });
+
   it.each(["video/quicktime", ""])(
     "prepares a 200 MiB MOV (%s) before validation, clamps progress and stages the 4 MiB MP4",
     async (type) => {
@@ -78,7 +128,7 @@ describe("report attachments", () => {
         expect.arrayContaining([...GLINK_PREPARE_FILE_EXTRA_ACCEPT]),
       );
       expect(
-        screen.getByText("5 files · 10 MiB img / 25 MiB vid"),
+        screen.getByText("5 files · 50 MiB img / 500 MiB vid"),
       ).toBeInTheDocument();
       attach(file("demo.MOV", type, 200 * MiB));
       expect(context).toMatchObject({ maxBytes: 25 * MiB, intake: true });
@@ -128,7 +178,7 @@ describe("report attachments", () => {
         <GlinkReportDialog open onOpenChange={vi.fn()} prepareFile={prepare} />
       </GlinkProvider>,
     );
-    expect(screen.getByText("10 MiB img / 100 MiB vid")).toBeInTheDocument();
+    expect(screen.getByText("50 MiB img / 500 MiB vid")).toBeInTheDocument();
     attach(file());
     expect(prepare.mock.calls[0]![1].maxBytes).toBe(10 * MiB);
     expect(decode).not.toHaveBeenCalled();
@@ -357,12 +407,79 @@ it.each([true, false])(
         </GlinkProvider>,
       );
     });
+    expect(
+      screen.getByText(
+        intake
+          ? "5 files · 50 MiB img / 25 MiB vid"
+          : "50 MiB img / 100 MiB vid",
+      ),
+    ).toBeInTheDocument();
     attach(file("large.mp4", "video/mp4", 300 * MiB));
     expect(screen.getByRole("alert")).toHaveTextContent(
       `Video exceeds ${intake ? 25 : 100} MiB limit.`,
     );
   },
 );
+
+it("shows Waiting only until the next video starts compressing", async () => {
+  let finish!: () => void;
+  setup(
+    (input) =>
+      new Promise<File>((resolve) => {
+        finish = () => resolve(input);
+      }),
+  );
+  const chip = (name: string) =>
+    within(screen.getByTitle(name).closest<HTMLElement>(".glink-upload-chip")!);
+  attach(file("first.mp4", "video/mp4"));
+  expect(screen.queryByText("Waiting...")).toBeNull();
+  expect(screen.getByText("Compressing...")).toBeInTheDocument();
+  attach(file("second.mp4", "video/mp4"));
+  expect(chip("first.mp4").getByText("Compressing...")).toBeInTheDocument();
+  expect(chip("second.mp4").getByText("Waiting...")).toBeInTheDocument();
+  expect(
+    chip("second.mp4").getByRole("progressbar", { name: "Waiting" }),
+  ).not.toHaveAttribute("aria-valuenow");
+  expect(submit()).toBeDisabled();
+  await act(async () => finish());
+  expect(screen.queryByText("Waiting...")).toBeNull();
+  expect(chip("first.mp4").queryByRole("progressbar")).toBeNull();
+  expect(chip("second.mp4").getByText("Compressing...")).toBeInTheDocument();
+  expect(
+    screen.getByRole("progressbar", { name: "Compressing" }),
+  ).toBeVisible();
+  expect(submit()).toBeDisabled();
+  await act(async () => finish());
+  expect(submit()).toBeEnabled();
+});
+
+it("removing a waiting video leaves the active encoder and queue order intact", async () => {
+  let finish!: () => void;
+  const prepare = vi.fn<GlinkPrepareFile>(
+    (input) =>
+      new Promise<File>((resolve) => {
+        finish = () => resolve(input);
+      }),
+  );
+  setup(prepare);
+  attach(...["a.mp4", "b.mp4", "c.mp4"].map((name) => file(name, "video/mp4")));
+  expect(screen.getAllByText("Waiting...")).toHaveLength(2);
+  await act(async () => {
+    fireEvent.click(screen.getByLabelText("Remove b.mp4"));
+  });
+  expect(screen.queryByText("b.mp4")).toBeNull();
+  expect(screen.getByText("Waiting...")).toBeInTheDocument();
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(prepare.mock.calls[0]![1].signal.aborted).toBe(false);
+  await act(async () => finish());
+  expect(prepare.mock.calls.map(([input]) => input.name)).toEqual([
+    "a.mp4",
+    "c.mp4",
+  ]);
+  expect(screen.queryByText("Waiting...")).toBeNull();
+  await act(async () => finish());
+  expect(submit()).toBeEnabled();
+});
 
 it("serializes video preparation across selections, skips removals and continues after errors", async () => {
   const finish: Array<() => void> = [];

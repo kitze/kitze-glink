@@ -424,6 +424,18 @@ function mediaLimits(intake) {
     allowedMimeTypes: GLINK_ALLOWED_UPLOAD_TYPES
   };
 }
+function inputMediaLimits(limits, { prepareFile, maxRawFileBytes }) {
+  return {
+    image: maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
+    video: maxRawFileBytes?.video ?? (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video)
+  };
+}
+function formatMediaSize(bytes) {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+  const mib = bytes >= 1024 ** 2;
+  const size = bytes / (mib ? 1024 ** 2 : 1024);
+  return `${Number(size.toFixed(2))} ${mib ? "MiB" : "KiB"}`;
+}
 function mediaKind(file) {
   if (file.type.startsWith("video/") || /\.(mov|m4v|mkv|mp4|webm|avi|mpg|mpeg|3gp)$/i.test(file.name))
     return "video";
@@ -449,9 +461,12 @@ function pasteMedia(event, uploadFiles) {
 }
 function createVideoQueue() {
   let tail;
-  return (signal, run) => {
+  return (signal, run, onStatus) => {
+    const previous = tail;
+    if (previous) onStatus?.("queued");
     const start = () => {
       signal.throwIfAborted();
+      if (previous) onStatus?.("preparing");
       const result = run();
       if (result instanceof File) return result;
       return new Promise((resolve, reject) => {
@@ -463,7 +478,7 @@ function createVideoQueue() {
         });
       });
     };
-    const job = tail ? tail.then(start) : start();
+    const job = previous ? previous.then(start) : start();
     if (job instanceof File) return job;
     const release = () => {
       if (tail === pending) tail = void 0;
@@ -473,17 +488,18 @@ function createVideoQueue() {
     return job;
   };
 }
-function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signal, progress, enqueueVideo) {
+function prepareAttachment(file, options, intake, signal, progress, enqueueVideo, onVideoStatus) {
+  const { prepareFile } = options;
   const kind = mediaKind(file);
   const video = kind === "video";
   const limits = mediaLimits(intake);
-  if (video && !prepareFile && file.size > limits.video) {
-    throw new Error(`Video exceeds ${limits.video / 1024 ** 2} MiB limit.`);
-  }
-  const rawMax = video ? maxRawFileBytes?.video ?? (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : limits.video) : maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES;
+  const rawMax = inputMediaLimits(limits, options)[video ? "video" : "image"];
   if (file.size > rawMax) {
-    const limit = rawMax < 1024 ** 2 ? `${rawMax} bytes` : `${rawMax / 1024 ** 2} MiB`;
-    throw new Error(`Choose a file up to ${limit} before compression.`);
+    if (video && !prepareFile)
+      throw new Error(`Video exceeds ${formatMediaSize(rawMax)} limit.`);
+    throw new Error(
+      `Choose a file up to ${formatMediaSize(rawMax)} before compression.`
+    );
   }
   const context = {
     signal,
@@ -497,7 +513,7 @@ function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signa
   let result = file;
   if (prepareFile) {
     const run = () => prepareFile(file, context);
-    result = video ? enqueueVideo(signal, run) : run();
+    result = video ? enqueueVideo(signal, run, onVideoStatus) : run();
   } else if (kind === "image") {
     const mime = intake && !file.type && intakeFileMime(file);
     const input = mime ? new File([file], file.name, { type: mime }) : file;
@@ -509,7 +525,7 @@ function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signa
     else validateGlinkUploadFile(output);
     if (output.size > context.maxBytes)
       throw new Error(
-        `File exceeds ${context.maxBytes / 1024 ** 2} MiB limit.`
+        `File exceeds ${formatMediaSize(context.maxBytes)} limit.`
       );
     return output;
   }
@@ -867,13 +883,21 @@ function useGlinkUpload(options) {
 function useComposerUploads(options) {
   return useUploadQueue(options, true);
 }
-function useUploadQueue(options = {}, composer) {
-  const { store, prepareFile, maxRawFileBytes } = useGlinkContext();
-  const prepare = options.prepareFile ?? prepareFile;
-  const rawLimits = useMemo(
-    () => ({ ...maxRawFileBytes, ...options.maxRawFileBytes }),
-    [maxRawFileBytes, options.maxRawFileBytes]
+function useGlinkFileOptions(options) {
+  const provider = useOptionalGlinkContext();
+  const maxRawFileBytes = useMemo(
+    () => ({ ...provider?.maxRawFileBytes, ...options.maxRawFileBytes }),
+    [provider?.maxRawFileBytes, options.maxRawFileBytes]
   );
+  return {
+    prepareFile: options.prepareFile ?? provider?.prepareFile,
+    maxRawFileBytes,
+    intake: Boolean(provider?.store.client.intake)
+  };
+}
+function useUploadQueue(options = {}, composer) {
+  const { store } = useGlinkContext();
+  const { prepareFile: prepare, maxRawFileBytes: rawLimits } = useGlinkFileOptions(options);
   const intake = store.client.intake;
   const stagedIntake = composer ? intake : void 0;
   const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 3));
@@ -981,7 +1005,8 @@ function useUploadQueue(options = {}, composer) {
                 if (task.item.status === "preparing")
                   update(task, { progress });
               },
-              enqueueVideo
+              enqueueVideo,
+              (status) => update(task, { status })
             );
             output = result instanceof File ? result : await result;
             if (signal.aborted) return null;
@@ -2278,13 +2303,16 @@ function GlinkAttachmentPicker({
   onRemove,
   disabled = false,
   compact = false,
-  intake = false,
-  prepareFile,
-  className
+  intake: intakeProp,
+  className,
+  ...options
 }) {
+  const fileOptions = useGlinkFileOptions(options);
+  const intake = intakeProp ?? fileOptions.intake;
   const limits = mediaLimits(intake);
+  const input = inputMediaLimits(limits, fileOptions);
   const accept = new Set(limits.allowedMimeTypes);
-  if (prepareFile)
+  if (fileOptions.prepareFile)
     GLINK_PREPARE_FILE_EXTRA_ACCEPT.forEach((type) => accept.add(type));
   const inputRef = useRef4(null);
   const [dragging, setDragging] = useState5(false);
@@ -2364,7 +2392,7 @@ function GlinkAttachmentPicker({
           /* @__PURE__ */ jsx7("span", { children: "Drop or paste image / video" }),
           /* @__PURE__ */ jsxs5("span", { className: "glink-dropzone-meta", children: [
             intake && `${GLINK_INTAKE_MAX_FILES} files \xB7 `,
-            `${limits.image / 1024 ** 2} MiB img / ${limits.video / 1024 ** 2} MiB vid`
+            `${formatMediaSize(input.image)} img / ${formatMediaSize(input.video)} vid`
           ] })
         ]
       }
@@ -2384,20 +2412,21 @@ function GlinkAttachmentPicker({
             /* @__PURE__ */ jsx7("div", { className: "glink-upload-thumb", children: isImage && src ? /* @__PURE__ */ jsx7("img", { src, alt: item.fileName }) : isVideo ? /* @__PURE__ */ jsx7(VideoIcon, { size: 14 }) : /* @__PURE__ */ jsx7(PaperclipIcon, { size: 14 }) }),
             /* @__PURE__ */ jsxs5("div", { className: "glink-upload-info", children: [
               /* @__PURE__ */ jsx7("span", { className: "glink-upload-name", title: item.fileName, children: item.fileName }),
+              item.status === "queued" && /* @__PURE__ */ jsx7("span", { children: "Waiting..." }),
               item.status === "preparing" && /* @__PURE__ */ jsx7("span", { children: "Compressing..." }),
               (item.status === "preparing" || item.status === "uploading" || item.status === "queued") && /* @__PURE__ */ jsx7(
                 "div",
                 {
                   className: "glink-progress-track",
                   role: "progressbar",
-                  "aria-valuenow": Math.round(item.progress * 100),
-                  "aria-label": item.status === "preparing" ? "Compressing" : item.status === "queued" ? "Queued" : "Uploading",
+                  "aria-valuenow": item.status === "queued" ? void 0 : Math.round(item.progress * 100),
+                  "aria-label": item.status === "preparing" ? "Compressing" : item.status === "queued" ? "Waiting" : "Uploading",
                   children: /* @__PURE__ */ jsx7(
                     "div",
                     {
                       className: "glink-progress-fill",
                       style: {
-                        width: item.status === "queued" ? "8%" : `${Math.round(item.progress * 100)}%`
+                        width: `${Math.round(item.progress * 100)}%`
                       }
                     }
                   )
@@ -2630,8 +2659,7 @@ function GlinkReportDialog({
     uploadFiles,
     removeUpload,
     clearUploads,
-    flushing,
-    prepareFile: effectivePrepareFile
+    flushing
   } = useComposerUploads({ prepareFile, maxRawFileBytes });
   const resolvedTheme = themeProp ?? providerTheme;
   const categories = useMemo2(
@@ -3128,7 +3156,8 @@ function GlinkReportDialog({
                     GlinkAttachmentPicker,
                     {
                       intake: Boolean(intake),
-                      prepareFile: effectivePrepareFile,
+                      prepareFile,
+                      maxRawFileBytes,
                       uploads,
                       onAddFiles: (files) => void uploadFiles(files),
                       onRemove: removeUpload,
@@ -3271,8 +3300,7 @@ function GlinkThreadViewInner({
     uploadFiles,
     removeUpload,
     clearUploads,
-    flushing,
-    prepareFile: effectivePrepareFile
+    flushing
   } = useComposerUploads({ prepareFile, maxRawFileBytes });
   const [replyText, setReplyText] = useState7("");
   const [actionError, setActionError] = useState7(null);
@@ -3551,7 +3579,8 @@ function GlinkThreadViewInner({
           GlinkAttachmentPicker,
           {
             intake: Boolean(intake),
-            prepareFile: effectivePrepareFile,
+            prepareFile,
+            maxRawFileBytes,
             uploads,
             onAddFiles: (files) => void uploadFiles(files),
             onRemove: removeUpload,
@@ -5532,4 +5561,4 @@ export {
   createGlinkSpotlightCommands,
   GlinkMyReports
 };
-//# sourceMappingURL=chunk-XOCNDCIY.js.map
+//# sourceMappingURL=chunk-QGD6ZKQD.js.map

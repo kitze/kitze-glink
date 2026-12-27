@@ -524,16 +524,26 @@ export function useComposerUploads(options: GlinkFileOptions) {
   return useUploadQueue(options, true);
 }
 
+export function useGlinkFileOptions(options: GlinkFileOptions) {
+  const provider = useOptionalGlinkContext();
+  const maxRawFileBytes = useMemo(
+    () => ({ ...provider?.maxRawFileBytes, ...options.maxRawFileBytes }),
+    [provider?.maxRawFileBytes, options.maxRawFileBytes],
+  );
+  return {
+    prepareFile: options.prepareFile ?? provider?.prepareFile,
+    maxRawFileBytes,
+    intake: Boolean(provider?.store.client.intake),
+  };
+}
+
 function useUploadQueue(
   options: UseGlinkUploadOptions = {},
   composer: boolean,
 ) {
-  const { store, prepareFile, maxRawFileBytes } = useGlinkContext();
-  const prepare = options.prepareFile ?? prepareFile;
-  const rawLimits = useMemo(
-    () => ({ ...maxRawFileBytes, ...options.maxRawFileBytes }),
-    [maxRawFileBytes, options.maxRawFileBytes],
-  );
+  const { store } = useGlinkContext();
+  const { prepareFile: prepare, maxRawFileBytes: rawLimits } =
+    useGlinkFileOptions(options);
   const intake = store.client.intake;
   const stagedIntake = composer ? intake : undefined;
   const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 3));
@@ -653,6 +663,7 @@ function useUploadQueue(
                   update(task, { progress });
               },
               enqueueVideo,
+              (status) => update(task, { status }),
             );
             output = result instanceof File ? result : await result;
             if (signal.aborted) return null;

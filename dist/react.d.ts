@@ -250,17 +250,16 @@ interface GlinkThreadViewProps extends GlinkFileOptions {
 }
 declare function GlinkThreadView(props: GlinkThreadViewProps): react.JSX.Element;
 
-interface GlinkAttachmentPickerProps {
+interface GlinkAttachmentPickerProps extends GlinkFileOptions {
     uploads: GlinkUploadItem[];
     onAddFiles: (files: FileList | File[]) => void;
     onRemove: (localId: string) => void;
     disabled?: boolean;
     compact?: boolean;
     intake?: boolean;
-    prepareFile?: GlinkPrepareFile;
     className?: string;
 }
-declare function GlinkAttachmentPicker({ uploads, onAddFiles, onRemove, disabled, compact, intake, prepareFile, className, }: GlinkAttachmentPickerProps): react.JSX.Element;
+declare function GlinkAttachmentPicker({ uploads, onAddFiles, onRemove, disabled, compact, intake: intakeProp, className, ...options }: GlinkAttachmentPickerProps): react.JSX.Element;
 
 interface GlinkClaimModalProps {
     open: boolean;

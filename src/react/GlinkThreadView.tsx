@@ -122,7 +122,6 @@ function GlinkThreadViewInner({
     removeUpload,
     clearUploads,
     flushing,
-    prepareFile: effectivePrepareFile,
   } = useComposerUploads({ prepareFile, maxRawFileBytes });
 
   const [replyText, setReplyText] = useState("");
@@ -451,7 +450,8 @@ function GlinkThreadViewInner({
           <div className="glink-reply-actions">
             <GlinkAttachmentPicker
               intake={Boolean(intake)}
-              prepareFile={effectivePrepareFile}
+              prepareFile={prepareFile}
+              maxRawFileBytes={maxRawFileBytes}
               uploads={uploads}
               onAddFiles={(files) => void uploadFiles(files)}
               onRemove={removeUpload}

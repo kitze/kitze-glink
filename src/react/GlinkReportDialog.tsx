@@ -311,7 +311,6 @@ export function GlinkReportDialog({
     removeUpload,
     clearUploads,
     flushing,
-    prepareFile: effectivePrepareFile,
   } = useComposerUploads({ prepareFile, maxRawFileBytes });
 
   const resolvedTheme = themeProp ?? providerTheme;
@@ -876,7 +875,8 @@ export function GlinkReportDialog({
                 )}
                 <GlinkAttachmentPicker
                   intake={Boolean(intake)}
-                  prepareFile={effectivePrepareFile}
+                  prepareFile={prepareFile}
+                  maxRawFileBytes={maxRawFileBytes}
                   uploads={uploads}
                   onAddFiles={(files) => void uploadFiles(files)}
                   onRemove={removeUpload}
