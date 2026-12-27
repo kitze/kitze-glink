@@ -133,6 +133,7 @@ interface PendingRequestOp {
   opId: number;
   id: string;
   kind: "read" | "unread";
+  readCount?: number;
   now: string;
 }
 
@@ -913,7 +914,10 @@ export class GlinkStore {
       }
       if (op.kind === "read") {
         if (current.unread) {
-          unreadRequestsCount = Math.max(0, unreadRequestsCount - 1);
+          unreadRequestsCount = Math.max(
+            0,
+            unreadRequestsCount - (op.readCount ?? 1),
+          );
         }
         workingState.set(op.id, {
           seen: true,
@@ -1008,7 +1012,7 @@ export class GlinkStore {
       if (state.unread) {
         this.confirmedUnreadRequestsCount = Math.max(
           0,
-          this.confirmedUnreadRequestsCount - 1,
+          this.confirmedUnreadRequestsCount - (op.readCount ?? 1),
         );
       }
       state.seen = true;
@@ -1604,6 +1608,7 @@ export class GlinkStore {
       opId: ++this.nextOpId,
       id,
       kind: "read",
+      readCount: this.client.getUnreadReplyCount?.(id),
       now: new Date().toISOString(),
     };
     this.pendingRequestOps.push(op);

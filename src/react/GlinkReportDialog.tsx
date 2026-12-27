@@ -19,6 +19,7 @@ import {
   type GlinkReporterDefaults,
   type GlinkThemeMode,
 } from "./context.js";
+import { mediaKind } from "./composer.js";
 import { ClaimLink } from "./Intake.js";
 import { sanitizeIntakeMeta } from "../core/intake.js";
 import type { IntakeClaimLink } from "../core/intake-types.js";
@@ -516,6 +517,16 @@ export function GlinkReportDialog({
 
   const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
     if (!canAttach) return;
+    const target = e.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable) &&
+      e.clipboardData?.getData?.("text/plain")
+    )
+      return;
+
     const pastedFiles: File[] = [];
     if (e.clipboardData?.items) {
       for (const item of Array.from(e.clipboardData.items)) {
@@ -529,9 +540,10 @@ export function GlinkReportDialog({
       pastedFiles.push(...Array.from(e.clipboardData.files));
     }
 
-    if (pastedFiles.length > 0) {
+    const media = pastedFiles.filter(mediaKind);
+    if (media.length > 0) {
       e.preventDefault();
-      void uploadFiles(pastedFiles);
+      void uploadFiles(media);
     }
   };
 

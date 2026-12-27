@@ -1,5 +1,5 @@
-import { x as GlinkClient, aa as GlinkVerifyStart, E as GlinkDesktopAuthConfirmInput, F as GlinkDesktopAuthSession, V as GlinkOkResponse, J as GlinkDesktopOAuthStartResponse, I as GlinkDesktopOAuthPollResponse, T as GlinkOAuthPopupResult, k as GlinkAccountProfile, a5 as GlinkTokenStorage } from './client-Bus1Q6Yy.js';
-export { H as GlinkDesktopAuthStartInput } from './client-Bus1Q6Yy.js';
+import { x as GlinkClient, aa as GlinkVerifyStart, E as GlinkDesktopAuthConfirmInput, F as GlinkDesktopAuthSession, V as GlinkOkResponse, J as GlinkDesktopOAuthStartResponse, I as GlinkDesktopOAuthPollResponse, T as GlinkOAuthPopupResult, k as GlinkAccountProfile, a5 as GlinkTokenStorage } from './client-B5DhwOb1.js';
+export { H as GlinkDesktopAuthStartInput } from './client-B5DhwOb1.js';
 
 /**
  * Strictly verifies that a client implements the full `GlinkDesktopClient`

@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createGlinkStore,
   GlinkDigestView,
   GlinkMyReports,
   GlinkNotificationBell,
@@ -14,6 +15,7 @@ import {
   GlinkReportDialog,
   type IntakeDigest,
 } from "../../index.js";
+import { createIntakeAdapter } from "../../core/intake-adapter.js";
 import { ClaimLink } from "../Intake.js";
 
 const intakeKey = "gl_intake_" + "c".repeat(64);
@@ -771,6 +773,68 @@ describe("Direct mode", () => {
 });
 
 describe("inline My reports", () => {
+  it("clears both owner replies when opening one report and stays clear after polling", async () => {
+    const first = report.createdAt;
+    const second = "2026-01-13T00:00:00Z";
+    const reply = (id: string, createdAt: string) => ({
+      id,
+      createdAt,
+      text: id,
+      author: { kind: "owner" },
+      attachments: [],
+    });
+    const recent = { ...report, lastOwnerReplyAt: second, commentCount: 2 };
+    const client = createIntakeAdapter({
+      intakeKey,
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/reports"))
+          return Response.json({ reports: [recent] });
+        if (url.pathname.endsWith("/reports/r"))
+          return Response.json({
+            report: {
+              ...recent,
+              comments: [
+                reply("Reproduced", "2026-01-12T00:00:00Z"),
+                reply("Resolved", second),
+              ],
+            },
+          });
+        const since = url.searchParams.get("since");
+        return Response.json({
+          checkedAt: since ? second : first,
+          unreadChangelogs: 0,
+          unreadReplies: since === first ? 2 : 0,
+        });
+      },
+    });
+    const store = createGlinkStore({ client });
+    await store.fetchStatus();
+    await store.fetchStatus();
+    const view = render(
+      <GlinkProvider store={store} autoFetch={false}>
+        <GlinkNotificationBell />
+        <GlinkMyReports />
+      </GlinkProvider>,
+    );
+    await screen.findByText("Flicker");
+    expect(screen.getByTestId("glink-bell-badge")).toHaveTextContent("2");
+    fireEvent.click(screen.getByText("Flicker"));
+    await screen.findByText("Resolved");
+    expect(store.getSnapshot().unreadRequestsCount).toBe(0);
+    expect(screen.queryByTestId("glink-bell-badge")).toBeNull();
+    fireEvent.click(screen.getByText("Back"));
+    await act(async () => {
+      await store.fetchStatus();
+      await store.fetchRequests();
+    });
+    expect(store.getSnapshot().status?.unreadRequests).toBe(0);
+    expect(screen.queryByTestId("glink-bell-badge")).toBeNull();
+    expect(screen.queryByLabelText("New reply")).toBeNull();
+    view.unmount();
+    store.destroy();
+  });
+
   it("loads the shared inbox, filters locally, paginates, drills in and syncs reads with the Bell", async () => {
     const { fetchImpl } = fixture();
     const token = "r".repeat(40);

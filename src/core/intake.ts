@@ -91,8 +91,26 @@ export const GLINK_INTAKE_MAX_BYTES = GLINK_INTAKE_MAX_IMAGE_BYTES;
 export const GLINK_INTAKE_UPLOAD_TYPES: readonly string[] =
   GLINK_ALLOWED_UPLOAD_TYPES.filter((type) => type !== "video/quicktime");
 
+const INTAKE_MIME_BY_EXTENSION = new Map([
+  ["mp4", "video/mp4"],
+  ["webm", "video/webm"],
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+  ["avif", "image/avif"],
+]);
+
+export function intakeFileMime(file: Blob & { name?: string }) {
+  if (file.type) return file.type.toLowerCase();
+  const extension = file.name?.match(/\.([^.]+)$/)?.[1]?.toLowerCase();
+  return INTAKE_MIME_BY_EXTENSION.get(extension ?? "") ?? "";
+}
+
 export function validateIntakeFile(file: Blob) {
-  const video = isGlinkVideoMime(file.type);
+  const mime = intakeFileMime(file);
+  const video = isGlinkVideoMime(mime);
   const max = video
     ? GLINK_INTAKE_MAX_VIDEO_BYTES
     : GLINK_INTAKE_MAX_IMAGE_BYTES;
@@ -102,7 +120,7 @@ export function validateIntakeFile(file: Blob) {
       `${video ? "Video" : "Image"} exceeds ${max / 1024 ** 2} MiB limit.`,
     );
   }
-  if (!GLINK_INTAKE_UPLOAD_TYPES.includes(file.type.toLowerCase())) {
+  if (!GLINK_INTAKE_UPLOAD_TYPES.includes(mime)) {
     throw new Error("Choose PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM.");
   }
 }

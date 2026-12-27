@@ -2,12 +2,12 @@
 import {
   buildWidgetScriptTag,
   mountGlinkWidget
-} from "./chunk-WTINB65F.js";
+} from "./chunk-XDXH723C.js";
 import {
   createDesktopGlinkClient,
   createLocalStorageTokenStorage,
   createMemoryTokenStorage
-} from "./chunk-C2NKOFSL.js";
+} from "./chunk-IT7HBVT6.js";
 import {
   BellIcon,
   BugIcon,
@@ -34,7 +34,7 @@ import {
   useGlinkStatus,
   useGlinkThread,
   useGlinkUpload
-} from "./chunk-LPQSJ2PZ.js";
+} from "./chunk-MC6MN46B.js";
 import {
   GLINK_INTAKE_MAX_BYTES,
   GLINK_INTAKE_MAX_FILES,
@@ -44,7 +44,7 @@ import {
   createGlinkIntakeClient,
   createGlinkStore,
   solveGlinkPow
-} from "./chunk-UCLSWF56.js";
+} from "./chunk-EM3SC36E.js";
 import {
   GLINK_ALLOWED_IMAGE_TYPES,
   GLINK_ALLOWED_UPLOAD_TYPES,
@@ -68,7 +68,7 @@ import {
   validateGlinkScopeToken,
   validateGlinkUploadFile,
   validateGlinkVisibilityMode
-} from "./chunk-X7BO7Q6X.js";
+} from "./chunk-UQZING2J.js";
 export {
   BellIcon,
   BugIcon,

@@ -438,3 +438,48 @@ it("only prepares media requested by the pinned public form and cancels on close
   view.unmount();
   expect(prepareFile.mock.calls[1]![1].signal.aborted).toBe(true);
 });
+
+it("keeps iframe preparation across inline callback changes and responds to AbortError", async () => {
+  let finish!: () => void;
+  let signal!: AbortSignal;
+  const first: GlinkPrepareFile = (input, context) => {
+    signal = context.signal;
+    return new Promise((resolve) => {
+      finish = () => resolve(input);
+    });
+  };
+  const reporter = (prepare: GlinkPrepareFile) => (
+    <GlinkBugReporter
+      defaultOpen
+      username="kitze"
+      projectSlug="demo"
+      prepareFile={(file, context) => prepare(file, context)}
+      maxRawFileBytes={{ video: 1024 }}
+    />
+  );
+  const view = render(reporter(first));
+  const iframe = (await screen.findByTitle("Report bug")) as HTMLIFrameElement;
+  const post = vi
+    .spyOn(iframe.contentWindow!, "postMessage")
+    .mockImplementation(() => {});
+  const file = new File(["x"], "demo.mp4", { type: "video/mp4" });
+  postFromIframe(iframe, { type: "glink:prepare-file", id: "a", file });
+  view.rerender(
+    reporter(async () => {
+      throw new DOMException("Cancelled", "AbortError");
+    }),
+  );
+  expect(signal.aborted).toBe(false);
+  await act(async () => finish());
+  expect(post).toHaveBeenCalledWith(
+    { type: "glink:file-prepared", id: "a", file },
+    EMBED_ORIGIN,
+  );
+  await act(async () =>
+    postFromIframe(iframe, { type: "glink:prepare-file", id: "b", file }),
+  );
+  expect(post).toHaveBeenCalledWith(
+    { type: "glink:file-error", id: "b", error: "Cancelled." },
+    EMBED_ORIGIN,
+  );
+});

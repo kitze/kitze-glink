@@ -499,12 +499,26 @@ it("reading one Intake thread keeps other replies and release counts across refr
     fetchImpl: async (input) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/reports")) return json({ reports });
-      if (url.pathname.endsWith("/reports/a")) return json({ report: reports[0] });
+      if (url.pathname.endsWith("/reports/a"))
+        return json({
+          report: {
+            ...reports[0],
+            comments: [
+              { author: { kind: "owner" }, createdAt: first },
+              { author: { kind: "owner" }, createdAt: "2026-01-01T01:00:00Z" },
+              {
+                author: { kind: "reporter" },
+                createdAt: "2026-01-01T02:00:00Z",
+              },
+              { author: { kind: "owner" }, createdAt: second },
+            ],
+          },
+        });
       const since = url.searchParams.get("since");
       return json({
         checkedAt: since ? second : first,
         unreadChangelogs: since === first ? 3 : 0,
-        unreadReplies: since === first ? 2 : 0,
+        unreadReplies: since === first ? 3 : 0,
       });
     },
   });
@@ -514,9 +528,37 @@ it("reading one Intake thread keeps other replies and release counts across refr
   await store.fetchRequests();
   await store.openThread("a");
   await store.markRequestRead("a");
+  expect(store.getSnapshot().unreadRequestsCount).toBe(1);
   await store.fetchStatus();
   await store.fetchRequests();
   expect(store.getSnapshot().status?.totalUnread).toBe(4);
   expect(store.getSnapshot().requests.map((r) => r.unread)).toEqual([false, true]);
   store.destroy();
+});
+
+it("accepts known Intake extensions only for missing MIME and uses the video limit", async () => {
+  const { client } = mockClient();
+  for (const ext of [
+    "MP4",
+    "webm",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+  ]) {
+    const input = new File(["x"], `media.${ext}`);
+    if (ext === "MP4")
+      Object.defineProperty(input, "size", {
+        value: GLINK_INTAKE_MAX_VIDEO_BYTES,
+      });
+    expect((await client.uploadAttachment(input)).id).toBe("file");
+  }
+  for (const input of [
+    new File(["x"], "movie.mov"),
+    new File(["x"], "movie.mp4", { type: "video/quicktime" }),
+    new File(["x"], "document.pdf"),
+  ])
+    await expect(client.uploadAttachment(input)).rejects.toThrow("Choose PNG");
 });

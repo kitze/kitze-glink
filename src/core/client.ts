@@ -170,6 +170,8 @@ export interface GlinkClient {
   readonly baseUrl: string;
   readonly intake?: import("./intake.js").GlinkIntakeClient;
   markRepliesRead?(): void;
+  /** Intake counts individual owner replies in its badge. */
+  getUnreadReplyCount?(id: string): number;
   getStatus(signal?: AbortSignal, scope?: GlinkListChangelogsOptions): Promise<GlinkStatus>;
   getChangelogs(
     options?: GlinkListChangelogsOptions,

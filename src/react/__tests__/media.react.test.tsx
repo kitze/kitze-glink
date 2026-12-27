@@ -305,3 +305,90 @@ describe("report attachments", () => {
     await waitFor(() => expect(email).toHaveFocus());
   });
 });
+
+describe("clipboard content", () => {
+  it.each(["Title", "Description", "Email (optional)"])(
+    "preserves mixed text and image paste in %s",
+    async (label) => {
+      const prepare = vi.fn<GlinkPrepareFile>((input) => input);
+      setup(prepare);
+      const input = await screen.findByLabelText(label);
+      const image = file();
+      const clipboardData = {
+        getData: (type: string) => (type === "text/plain" ? "pasted text" : ""),
+        items: [{ kind: "file", getAsFile: () => image }],
+        files: [image],
+      };
+      expect(fireEvent.paste(input, { clipboardData })).toBe(true);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(screen.queryByText(image.name)).toBeNull();
+    },
+  );
+
+  it("ignores PDF paste and attaches only media from a mixed file list", async () => {
+    setup();
+    const dialog = await screen.findByRole("dialog");
+    const pdf = file("notes.pdf", "application/pdf");
+    expect(fireEvent.paste(dialog, { clipboardData: { files: [pdf] } })).toBe(
+      true,
+    );
+    expect(
+      fireEvent.paste(dialog, {
+        clipboardData: { files: [pdf, file("demo.MP4", "", 15 * MiB)] },
+      }),
+    ).toBe(false);
+    expect(screen.getByText("demo.MP4")).toBeInTheDocument();
+    expect(screen.queryByText("notes.pdf")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+it.each([true, false])(
+  "shows the real video limit without a hook (Intake %s)",
+  async (intake) => {
+    await act(async () => {
+      render(
+        <GlinkProvider
+          autoFetch={false}
+          fetchImpl={fetchImpl}
+          intakeKey={intake ? intakeKey : undefined}
+        >
+          <GlinkReportDialog open onOpenChange={vi.fn()} />
+        </GlinkProvider>,
+      );
+    });
+    attach(file("large.mp4", "video/mp4", 300 * MiB));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      `Video exceeds ${intake ? 25 : 100} MiB limit.`,
+    );
+  },
+);
+
+it("serializes video preparation across selections, skips removals and continues after errors", async () => {
+  const finish: Array<() => void> = [];
+  const started: string[] = [];
+  const prepare: GlinkPrepareFile = (input) => {
+    if (input.type === "image/png") return input;
+    started.push(input.name);
+    return new Promise((resolve, reject) => {
+      finish.push(() => {
+        if (input.name === "1.mov") reject(new Error("Encoding failed"));
+        else resolve(file(input.name + ".mp4", "video/mp4"));
+      });
+    });
+  };
+  setup(prepare);
+  attach(file("1.mov", ""), file("2.webm", "video/webm"), file("3.mkv", ""));
+  attach(file("4.mov", "video/quicktime"), file());
+  expect(started).toEqual(["1.mov"]);
+  expect(screen.getByText("shot.png")).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText("Remove 3.mkv"));
+  await act(async () => finish.shift()!());
+  expect(started).toEqual(["1.mov", "2.webm"]);
+  expect(screen.getByText("Encoding failed")).toBeInTheDocument();
+  await act(async () => finish.shift()!());
+  expect(started).toEqual(["1.mov", "2.webm", "4.mov"]);
+  expect(submit()).toBeDisabled();
+  await act(async () => finish.shift()!());
+  expect(submit()).toBeEnabled();
+});

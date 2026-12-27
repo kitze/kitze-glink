@@ -20,7 +20,7 @@ import type {
   GlinkEmbedTheme,
   GlinkVisibilityMode,
 } from "../core/types.js";
-import { cancelled, prepareAttachment } from "./composer.js";
+import { cancelled, createVideoQueue, prepareAttachment } from "./composer.js";
 import { useOptionalGlinkContext, type GlinkFileOptions } from "./context.js";
 import { cn } from "./utils.js";
 
@@ -139,6 +139,9 @@ export function GlinkEmbed({
       : safeMinHeight;
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const fileOptionsRef = useRef({ prepareFile, maxRawFileBytes });
+  fileOptionsRef.current = { prepareFile, maxRawFileBytes };
+  const handlesFiles = Boolean(prepareFile || maxRawFileBytes);
   const onResizeRef = useRef(onResize);
   const onLoadRef = useRef(onLoad);
   const onErrorRef = useRef(onError);
@@ -414,8 +417,8 @@ export function GlinkEmbed({
   // Hosted request forms own their file inputs. Only the pinned frame may
   // request preparation, and the callback itself never crosses origins.
   useEffect(() => {
-    if (!isRequestForm || !expectedOrigin || (!prepareFile && !maxRawFileBytes))
-      return;
+    if (!isRequestForm || !expectedOrigin || !handlesFiles) return;
+    const enqueueVideo = createVideoQueue();
     const pending = new Map<string, AbortController>();
     const handleFile = async (event: MessageEvent) => {
       const frame = iframeRef.current?.contentWindow;
@@ -436,10 +439,19 @@ export function GlinkEmbed({
       const controller = new AbortController();
       pending.set(id, controller);
       const { signal } = controller;
+      const sendCancelled = () => {
+        if (pending.get(id) !== controller) return;
+        pending.delete(id);
+        frame.postMessage(
+          { type: "glink:file-error", id, error: "Cancelled." },
+          expectedOrigin,
+        );
+      };
+      signal.addEventListener("abort", sendCancelled, { once: true });
       try {
         const output = await prepareAttachment(
           file,
-          { prepareFile, maxRawFileBytes },
+          fileOptionsRef.current,
           false,
           signal,
           (progress) => {
@@ -449,6 +461,7 @@ export function GlinkEmbed({
                 expectedOrigin,
               );
           },
+          enqueueVideo,
         );
         if (!signal.aborted)
           frame.postMessage(
@@ -456,13 +469,15 @@ export function GlinkEmbed({
             expectedOrigin,
           );
       } catch (error) {
-        if (!cancelled(error, signal))
+        if (cancelled(error, signal)) sendCancelled();
+        else
           frame.postMessage(
             { type: "glink:file-error", id, error: "Could not prepare file." },
             expectedOrigin,
           );
       } finally {
-        pending.delete(id);
+        signal.removeEventListener("abort", sendCancelled);
+        if (pending.get(id) === controller) pending.delete(id);
       }
     };
     window.addEventListener("message", handleFile);
@@ -470,13 +485,7 @@ export function GlinkEmbed({
       window.removeEventListener("message", handleFile);
       for (const controller of pending.values()) controller.abort();
     };
-  }, [
-    isRequestForm,
-    expectedOrigin,
-    resolvedUrl,
-    prepareFile,
-    maxRawFileBytes,
-  ]);
+  }, [isRequestForm, expectedOrigin, resolvedUrl, handlesFiles]);
 
   useEffect(() => {
     if ((!autoResize && !isRequestForm) || !expectedOrigin) return;

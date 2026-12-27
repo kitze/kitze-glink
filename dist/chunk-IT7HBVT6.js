@@ -4,7 +4,7 @@ import {
   createGlinkClient,
   isAllowedRemoteUrl,
   parseGlinkErrorResponse
-} from "./chunk-X7BO7Q6X.js";
+} from "./chunk-UQZING2J.js";
 
 // src/desktop.ts
 function createMemoryTokenStorage(initialToken = null) {
@@ -468,4 +468,4 @@ export {
   createLocalStorageTokenStorage,
   createDesktopGlinkClient
 };
-//# sourceMappingURL=chunk-C2NKOFSL.js.map
+//# sourceMappingURL=chunk-IT7HBVT6.js.map

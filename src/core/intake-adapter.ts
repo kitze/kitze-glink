@@ -76,19 +76,24 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
   let replies = 0;
   // Intake only exposes a shared reply cursor. Track individual reads locally
   // until the last outstanding report is read, keeping other replies visible.
-  const openedReplies = new Map<string, string>();
-  const readReplies = new Map<string, string>();
-  function reportItem(report: IntakeReport) {
-    const seen = readReplies.get(report.id);
-    if (
-      seen &&
-      report.lastOwnerReplyAt &&
-      Date.parse(report.lastOwnerReplyAt) > Date.parse(seen)
-    ) {
-      readReplies.delete(report.id);
-      replies++;
+  type ReplyBatch = { timestamp: string; count: number };
+  const openedReplies = new Map<string, ReplyBatch>();
+  const readReplies = new Map<string, ReplyBatch>();
+  function replyCursor(id: string) {
+    return readReplies.get(id)?.timestamp ?? read("replies");
+  }
+
+  function advanceReplyCursor() {
+    if (replies || !repliesCheckedAt || !readReplies.size) return;
+    // Keep subtracting individual reads until a poll covers every opened reply.
+    const cursor = Date.parse(repliesCheckedAt);
+    for (const batch of readReplies.values()) {
+      if (Date.parse(batch.timestamp) > cursor) return;
     }
-    return request(report, readReplies.get(report.id) ?? read("replies"));
+    save("replies", repliesCheckedAt);
+    readReplies.clear();
+    // A poll already in flight still uses the previous cursor.
+    statusSequence++;
   }
 
   function read(key: string) {
@@ -192,9 +197,11 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
           ? intake.getStatus({ channel, app, since: replySince, signal })
           : undefined,
       ]);
+      let acknowledged = 0;
+      for (const batch of readReplies.values()) acknowledged += batch.count;
       const unreadReplies = Math.max(
         0,
-        ((inbox ?? news).unreadReplies ?? 0) - readReplies.size,
+        ((inbox ?? news).unreadReplies ?? 0) - acknowledged,
       );
       if (sequence === statusSequence && !signal?.aborted) {
         repliesCheckedAt = (inbox ?? news).checkedAt;
@@ -203,6 +210,7 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
         replies = unreadReplies;
         if (!since) save(key, news.checkedAt);
         if (!replySince) save("replies", news.checkedAt);
+        advanceReplyCursor();
       }
       return {
         enabled: true,
@@ -246,14 +254,31 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
           (r) =>
             !status || status === "all" || r.closed === (status === "closed"),
         )
-        .map(reportItem);
+        .map((report) => request(report, replyCursor(report.id)));
       return { requests, nextCursor, unreadCount: replies };
     },
     async getRequest(id, opts) {
       const { report } = await intake.getReport(id, opts?.signal);
-      const item = reportItem(report);
-      if (!opts?.signal?.aborted && item.unread && report.lastOwnerReplyAt)
-        openedReplies.set(id, report.lastOwnerReplyAt);
+      const since = replyCursor(id);
+      const item = request(report, since);
+      if (
+        !opts?.signal?.aborted &&
+        item.unread &&
+        report.lastOwnerReplyAt &&
+        since
+      ) {
+        const cutoff = Date.parse(since);
+        const count = report.comments?.filter(
+          (entry) =>
+            entry.author.kind === "owner" &&
+            Date.parse(entry.createdAt) > cutoff,
+        ).length;
+        // lastOwnerReplyAt proves at least one reply even without comment details.
+        openedReplies.set(id, {
+          timestamp: report.lastOwnerReplyAt,
+          count: count || 1,
+        });
+      }
       return {
         ...item,
         locked: report.locked,
@@ -303,19 +328,17 @@ export function createIntakeAdapter(options: GlinkIntakeOptions): GlinkClient {
     },
     markChangelogsSeen: async () => ({ ok: true, count: 0 }),
     markChangelogsUnread: unsupported,
+    getUnreadReplyCount(id) {
+      return openedReplies.get(id)?.count ?? 1;
+    },
     async markRequestRead(id) {
-      const timestamp = openedReplies.get(id);
-      if (timestamp) {
+      const batch = openedReplies.get(id);
+      if (batch) {
         openedReplies.delete(id);
-        readReplies.set(id, timestamp);
-        replies = Math.max(0, replies - 1);
-        if (!replies && repliesCheckedAt) {
-          const cursor = Date.parse(repliesCheckedAt);
-          save("replies", repliesCheckedAt);
-          for (const [reportId, seen] of readReplies) {
-            if (Date.parse(seen) <= cursor) readReplies.delete(reportId);
-          }
-        }
+        const previous = readReplies.get(id)?.count ?? 0;
+        readReplies.set(id, { ...batch, count: previous + batch.count });
+        replies = Math.max(0, replies - batch.count);
+        advanceReplyCursor();
       }
       return { ok: true };
     },

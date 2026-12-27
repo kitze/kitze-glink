@@ -6,9 +6,10 @@ import {
   GlinkStore,
   createGlinkIntakeClient,
   intakeChannel,
+  intakeFileMime,
   sanitizeIntakeMeta,
   validateIntakeFile
-} from "./chunk-UCLSWF56.js";
+} from "./chunk-EM3SC36E.js";
 import {
   GLINK_ALLOWED_UPLOAD_TYPES,
   GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES,
@@ -25,7 +26,7 @@ import {
   isGlinkVideoMime,
   isSafeMediaOrLinkUrl,
   validateGlinkUploadFile
-} from "./chunk-X7BO7Q6X.js";
+} from "./chunk-UQZING2J.js";
 
 // src/react/context.tsx
 import {
@@ -98,13 +99,18 @@ function createIntakeAdapter(options) {
   let replies = 0;
   const openedReplies = /* @__PURE__ */ new Map();
   const readReplies = /* @__PURE__ */ new Map();
-  function reportItem(report) {
-    const seen = readReplies.get(report.id);
-    if (seen && report.lastOwnerReplyAt && Date.parse(report.lastOwnerReplyAt) > Date.parse(seen)) {
-      readReplies.delete(report.id);
-      replies++;
+  function replyCursor(id) {
+    return readReplies.get(id)?.timestamp ?? read("replies");
+  }
+  function advanceReplyCursor() {
+    if (replies || !repliesCheckedAt || !readReplies.size) return;
+    const cursor = Date.parse(repliesCheckedAt);
+    for (const batch of readReplies.values()) {
+      if (Date.parse(batch.timestamp) > cursor) return;
     }
-    return request(report, readReplies.get(report.id) ?? read("replies"));
+    save("replies", repliesCheckedAt);
+    readReplies.clear();
+    statusSequence++;
   }
   function read(key) {
     try {
@@ -187,9 +193,11 @@ function createIntakeAdapter(options) {
         intake.getStatus({ channel, app, since, signal }),
         replySince && replySince !== since ? intake.getStatus({ channel, app, since: replySince, signal }) : void 0
       ]);
+      let acknowledged = 0;
+      for (const batch of readReplies.values()) acknowledged += batch.count;
       const unreadReplies = Math.max(
         0,
-        ((inbox ?? news).unreadReplies ?? 0) - readReplies.size
+        ((inbox ?? news).unreadReplies ?? 0) - acknowledged
       );
       if (sequence === statusSequence && !signal?.aborted) {
         repliesCheckedAt = (inbox ?? news).checkedAt;
@@ -198,6 +206,7 @@ function createIntakeAdapter(options) {
         replies = unreadReplies;
         if (!since) save(key, news.checkedAt);
         if (!replySince) save("replies", news.checkedAt);
+        advanceReplyCursor();
       }
       return {
         enabled: true,
@@ -238,14 +247,23 @@ function createIntakeAdapter(options) {
       });
       const requests = reports.filter(
         (r) => !status || status === "all" || r.closed === (status === "closed")
-      ).map(reportItem);
+      ).map((report) => request(report, replyCursor(report.id)));
       return { requests, nextCursor, unreadCount: replies };
     },
     async getRequest(id, opts) {
       const { report } = await intake.getReport(id, opts?.signal);
-      const item = reportItem(report);
-      if (!opts?.signal?.aborted && item.unread && report.lastOwnerReplyAt)
-        openedReplies.set(id, report.lastOwnerReplyAt);
+      const since = replyCursor(id);
+      const item = request(report, since);
+      if (!opts?.signal?.aborted && item.unread && report.lastOwnerReplyAt && since) {
+        const cutoff = Date.parse(since);
+        const count = report.comments?.filter(
+          (entry) => entry.author.kind === "owner" && Date.parse(entry.createdAt) > cutoff
+        ).length;
+        openedReplies.set(id, {
+          timestamp: report.lastOwnerReplyAt,
+          count: count || 1
+        });
+      }
       return {
         ...item,
         locked: report.locked,
@@ -295,19 +313,17 @@ function createIntakeAdapter(options) {
     },
     markChangelogsSeen: async () => ({ ok: true, count: 0 }),
     markChangelogsUnread: unsupported,
+    getUnreadReplyCount(id) {
+      return openedReplies.get(id)?.count ?? 1;
+    },
     async markRequestRead(id) {
-      const timestamp2 = openedReplies.get(id);
-      if (timestamp2) {
+      const batch = openedReplies.get(id);
+      if (batch) {
         openedReplies.delete(id);
-        readReplies.set(id, timestamp2);
-        replies = Math.max(0, replies - 1);
-        if (!replies && repliesCheckedAt) {
-          const cursor = Date.parse(repliesCheckedAt);
-          save("replies", repliesCheckedAt);
-          for (const [reportId, seen] of readReplies) {
-            if (Date.parse(seen) <= cursor) readReplies.delete(reportId);
-          }
-        }
+        const previous = readReplies.get(id)?.count ?? 0;
+        readReplies.set(id, { ...batch, count: previous + batch.count });
+        replies = Math.max(0, replies - batch.count);
+        advanceReplyCursor();
       }
       return { ok: true };
     },
@@ -408,15 +424,38 @@ function mediaLimits(intake) {
     allowedMimeTypes: GLINK_ALLOWED_UPLOAD_TYPES
   };
 }
-function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signal, progress) {
-  const video = file.type.startsWith("video/") || /\.(mov|m4v|mkv|mp4|webm|avi|mpg|mpeg|3gp)$/i.test(file.name);
-  const image = file.type.startsWith("image/") || /\.(heic|heif|tiff?|bmp|png|jpe?g|gif|webp|avif)$/i.test(file.name);
+function mediaKind(file) {
+  if (file.type.startsWith("video/") || /\.(mov|m4v|mkv|mp4|webm|avi|mpg|mpeg|3gp)$/i.test(file.name))
+    return "video";
+  if (file.type.startsWith("image/") || /\.(heic|heif|tiff?|bmp|png|jpe?g|gif|webp|avif)$/i.test(file.name))
+    return "image";
+  return null;
+}
+function createVideoQueue() {
+  let tail;
+  return (run) => {
+    const job = tail ? tail.then(run) : run();
+    if (job instanceof File) return job;
+    const release = () => {
+      if (tail === pending) tail = void 0;
+    };
+    const pending = job.then(release, release);
+    tail = pending;
+    return job;
+  };
+}
+function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signal, progress, enqueueVideo) {
+  const kind = mediaKind(file);
+  const video = kind === "video";
+  const limits = mediaLimits(intake);
+  if (video && !prepareFile && file.size > limits.video) {
+    throw new Error(`Video exceeds ${limits.video / 1024 ** 2} MiB limit.`);
+  }
   const rawMax = video ? maxRawFileBytes?.video ?? (prepareFile ? GLINK_DEFAULT_MAX_RAW_VIDEO_BYTES : 250 * 1024 ** 2) : maxRawFileBytes?.image ?? GLINK_DEFAULT_MAX_RAW_IMAGE_BYTES;
   if (file.size > rawMax) {
     const limit = rawMax < 1024 ** 2 ? `${rawMax} bytes` : `${rawMax / 1024 ** 2} MiB`;
     throw new Error(`Choose a file up to ${limit} before compression.`);
   }
-  const limits = mediaLimits(intake);
   const context = {
     signal,
     maxBytes: video ? limits.video : limits.image,
@@ -426,7 +465,18 @@ function prepareAttachment(file, { prepareFile, maxRawFileBytes }, intake, signa
       if (!signal.aborted) progress(Math.min(1, Math.max(0, value || 0)));
     }
   };
-  const result = prepareFile ? prepareFile(file, context) : image && !video ? compressImage(file, context) : file;
+  let result = file;
+  if (prepareFile) {
+    const run = () => {
+      signal.throwIfAborted();
+      return prepareFile(file, context);
+    };
+    result = video ? enqueueVideo(run) : run();
+  } else if (kind === "image") {
+    const mime = intake && !file.type && intakeFileMime(file);
+    const input = mime ? new File([file], file.name, { type: mime }) : file;
+    result = compressImage(input, context);
+  }
   function validate(output) {
     signal.throwIfAborted();
     if (intake) validateIntakeFile(output);
@@ -804,6 +854,7 @@ function useUploadQueue(options = {}, composer) {
   const tasks = useRef(/* @__PURE__ */ new Map());
   const sequence = useRef(0);
   const active = useRef(0);
+  const [enqueueVideo] = useState(createVideoQueue);
   const [uploads, setUploads] = useState([]);
   const [selectionError, setSelectionError] = useState(null);
   const [flushing, setFlushing] = useState(false);
@@ -903,7 +954,8 @@ function useUploadQueue(options = {}, composer) {
               (progress) => {
                 if (task.item.status === "preparing")
                   update(task, { progress });
-              }
+              },
+              enqueueVideo
             );
             output = result instanceof File ? result : await result;
             if (signal.aborted) return null;
@@ -960,6 +1012,7 @@ function useUploadQueue(options = {}, composer) {
     },
     [
       stagedIntake,
+      enqueueVideo,
       intake,
       prepare,
       rawLimits,
@@ -2722,6 +2775,9 @@ function GlinkReportDialog({
   const hasFiles = (e) => e.dataTransfer.types?.includes("Files") || e.dataTransfer.files?.length || Array.from(e.dataTransfer.items ?? []).some((item) => item.kind === "file");
   const handlePaste = (e) => {
     if (!canAttach) return;
+    const target = e.target;
+    if (target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) && e.clipboardData?.getData?.("text/plain"))
+      return;
     const pastedFiles = [];
     if (e.clipboardData?.items) {
       for (const item of Array.from(e.clipboardData.items)) {
@@ -2734,9 +2790,10 @@ function GlinkReportDialog({
     if (!pastedFiles.length && e.clipboardData?.files?.length) {
       pastedFiles.push(...Array.from(e.clipboardData.files));
     }
-    if (pastedFiles.length > 0) {
+    const media = pastedFiles.filter(mediaKind);
+    if (media.length > 0) {
       e.preventDefault();
-      void uploadFiles(pastedFiles);
+      void uploadFiles(media);
     }
   };
   const handleSubmit = async (e) => {
@@ -4728,6 +4785,9 @@ function GlinkEmbed({
   const safeMinHeight = Number.isFinite(minHeight) && minHeight > 0 ? Math.round(minHeight) : 360;
   const safeMaxHeight = Number.isFinite(maxHeight) && maxHeight >= safeMinHeight ? Math.round(maxHeight) : safeMinHeight;
   const iframeRef = useRef8(null);
+  const fileOptionsRef = useRef8({ prepareFile, maxRawFileBytes });
+  fileOptionsRef.current = { prepareFile, maxRawFileBytes };
+  const handlesFiles = Boolean(prepareFile || maxRawFileBytes);
   const onResizeRef = useRef8(onResize);
   const onLoadRef = useRef8(onLoad);
   const onErrorRef = useRef8(onError);
@@ -4957,8 +5017,8 @@ function GlinkEmbed({
     return DEFAULT_SANDBOX;
   }, [sandboxProp, kind, expectedOrigin]);
   useEffect9(() => {
-    if (!isRequestForm || !expectedOrigin || !prepareFile && !maxRawFileBytes)
-      return;
+    if (!isRequestForm || !expectedOrigin || !handlesFiles) return;
+    const enqueueVideo = createVideoQueue();
     const pending = /* @__PURE__ */ new Map();
     const handleFile = async (event) => {
       const frame = iframeRef.current?.contentWindow;
@@ -4975,10 +5035,19 @@ function GlinkEmbed({
       const controller = new AbortController();
       pending.set(id, controller);
       const { signal } = controller;
+      const sendCancelled = () => {
+        if (pending.get(id) !== controller) return;
+        pending.delete(id);
+        frame.postMessage(
+          { type: "glink:file-error", id, error: "Cancelled." },
+          expectedOrigin
+        );
+      };
+      signal.addEventListener("abort", sendCancelled, { once: true });
       try {
         const output = await prepareAttachment(
           file,
-          { prepareFile, maxRawFileBytes },
+          fileOptionsRef.current,
           false,
           signal,
           (progress) => {
@@ -4987,7 +5056,8 @@ function GlinkEmbed({
                 { type: "glink:file-progress", id, progress },
                 expectedOrigin
               );
-          }
+          },
+          enqueueVideo
         );
         if (!signal.aborted)
           frame.postMessage(
@@ -4995,13 +5065,15 @@ function GlinkEmbed({
             expectedOrigin
           );
       } catch (error2) {
-        if (!cancelled(error2, signal))
+        if (cancelled(error2, signal)) sendCancelled();
+        else
           frame.postMessage(
             { type: "glink:file-error", id, error: "Could not prepare file." },
             expectedOrigin
           );
       } finally {
-        pending.delete(id);
+        signal.removeEventListener("abort", sendCancelled);
+        if (pending.get(id) === controller) pending.delete(id);
       }
     };
     window.addEventListener("message", handleFile);
@@ -5009,13 +5081,7 @@ function GlinkEmbed({
       window.removeEventListener("message", handleFile);
       for (const controller of pending.values()) controller.abort();
     };
-  }, [
-    isRequestForm,
-    expectedOrigin,
-    resolvedUrl,
-    prepareFile,
-    maxRawFileBytes
-  ]);
+  }, [isRequestForm, expectedOrigin, resolvedUrl, handlesFiles]);
   useEffect9(() => {
     if (!autoResize && !isRequestForm || !expectedOrigin) return;
     const handleMessage = (event) => {
@@ -5474,4 +5540,4 @@ export {
   createGlinkSpotlightCommands,
   GlinkMyReports
 };
-//# sourceMappingURL=chunk-LPQSJ2PZ.js.map
+//# sourceMappingURL=chunk-MC6MN46B.js.map

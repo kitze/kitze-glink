@@ -32,7 +32,7 @@ import type {
 } from "../core/types.js";
 
 import { createIntakeAdapter } from "../core/intake-adapter.js";
-import { cancelled, prepareAttachment } from "./composer.js";
+import { cancelled, createVideoQueue, prepareAttachment } from "./composer.js";
 import {
   GLINK_INTAKE_MAX_FILES,
   type GlinkIntakeOptions,
@@ -540,6 +540,7 @@ function useUploadQueue(
   const tasks = useRef(new Map<string, UploadTask>());
   const sequence = useRef(0);
   const active = useRef(0);
+  const [enqueueVideo] = useState(createVideoQueue);
   const [uploads, setUploads] = useState<GlinkUploadItem[]>([]);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [flushing, setFlushing] = useState(false);
@@ -597,7 +598,10 @@ function useUploadQueue(
   const uploadFiles = useCallback(
     async (files: FileList | File[], emailProof?: string) => {
       const list = Array.from(files);
-      if (stagedIntake && tasks.current.size + list.length > GLINK_INTAKE_MAX_FILES) {
+      if (
+        stagedIntake &&
+        tasks.current.size + list.length > GLINK_INTAKE_MAX_FILES
+      ) {
         setSelectionError(`Choose up to ${GLINK_INTAKE_MAX_FILES} files.`);
         return [];
       }
@@ -648,6 +652,7 @@ function useUploadQueue(
                 if (task.item.status === "preparing")
                   update(task, { progress });
               },
+              enqueueVideo,
             );
             output = result instanceof File ? result : await result;
             if (signal.aborted) return null;
@@ -709,6 +714,7 @@ function useUploadQueue(
     },
     [
       stagedIntake,
+      enqueueVideo,
       intake,
       prepare,
       rawLimits,
